@@ -202,4 +202,43 @@ class BrainTest {
         assertEquals(2, d!!.bullets)
         assertTrue("dx=${d.dx}", d.dx < -5f)
     }
+
+    /** Shows the fighter wherever it is told to. */
+    private class SetEyes(var x: Float, var y: Float) : Eyes {
+        override fun look(pixels: IntArray, w: Int, h: Int, ignore: Box?, px: Float, py: Float) = Sight(emptyList(), x, y)
+    }
+
+    @Test
+    fun aGlimpseElsewhereDoesNotMoveTheFighter() {
+        val eyes = SetEyes(120f, 400f)
+        val brain = Brain(eyes, Options())
+        val px = IntArray(w * h)
+        for (i in 0..20) brain.onFrame(px, w, h, i / 50.0, 0f, 0f)
+        eyes.x = 28f
+        eyes.y = 470f
+        for (i in 21..25) {
+            val d = brain.onFrame(px, w, h, i / 50.0, 0f, 0f)
+            assertEquals(120f, d.playerX, 1f)
+            assertEquals(false, d.playerSeen)
+        }
+    }
+
+    @Test
+    fun believesALastingChangeOfPlace() {
+        val eyes = SetEyes(120f, 400f)
+        val brain = Brain(eyes, Options())
+        val px = IntArray(w * h)
+        for (i in 0..20) brain.onFrame(px, w, h, i / 50.0, 0f, 0f)
+        eyes.x = 190f
+        var d: Decision? = null
+        for (i in 21..45) d = brain.onFrame(px, w, h, i / 50.0, 0f, 0f)
+        assertEquals(190f, d!!.playerX, 2f)
+    }
+
+    @Test
+    fun staysOutFromUnderTheSkillButtons() {
+        val planner = Planner(Options())
+        val to = planner.plan(30f, 440f, w, h, emptyList(), emptyList(), emptyList())
+        assertTrue("x=${to[0]}", to[0] >= w * 0.24f)
+    }
 }

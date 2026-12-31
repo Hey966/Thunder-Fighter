@@ -35,6 +35,9 @@ class Planner(private val options: Options) {
     private var dodging = false
     private var calm = 0
     private var aimX = Float.NaN
+    private var idle = 0
+    private var itemX = Float.NaN
+    private var itemY = Float.NaN
 
     fun plan(
         px: Float, py: Float, w: Int, h: Int,
@@ -55,7 +58,13 @@ class Planner(private val options: Options) {
                 // Small ones must be falling, and not trail us: glints of our own exhaust look like crystals.
                 it.age >= STEADY && it.y + it.vy * 0.5f > h * 0.48f && (it.halfW >= 10f ||
                     it.vy > 10f && (it.y < py + 8f || hypot(it.x - px, it.y - py) > 45f))
-            }.minByOrNull { hypot(it.x - px, it.y - py) } else null
+            }.minByOrNull {
+                // Power-ups first, and no wavering between two.
+                hypot(it.x - px, it.y - py) - (if (it.halfW >= 10f) 60f else 0f) -
+                    (if (hypot(it.x - itemX, it.y - itemY) < 15f) 40f else 0f)
+            } else null
+        itemX = item?.x ?: Float.NaN
+        itemY = item?.y ?: Float.NaN
         if (item != null) {
             val eta = min(1f, hypot(item.x - px, item.y - py) / options.maxSpeed)
             goalX = item.x + item.vx * eta
@@ -66,8 +75,9 @@ class Planner(private val options: Options) {
         // Right below an enemy there is no time to react, and it may ram us: aim from afar.
         val above = enemies.filter { it.y < h * 0.65f }
         for (e in above) if (abs(e.x - goalX) < e.halfW + side(e)) goalY = max(goalY, e.y + e.halfH + room(e))
-        goalX = goalX.coerceIn(minX, maxX)
         goalY = goalY.coerceIn(minY, maxY)
+        // The skill buttons hide the fighter and the shots around it.
+        goalX = goalX.coerceIn(if (goalY > h * CORNER_Y) w * CORNER_X else minX, maxX)
         if (hypot(goalX - px, goalY - py) < 7f) {
             goalX = px
             goalY = py
@@ -115,6 +125,7 @@ class Planner(private val options: Options) {
             val y = cy.coerceIn(minY, maxY)
             var cost = pull * hypot(x - goalX, y - goalY) + 0.05f * hypot(x - px, y - py)
             for (e in above) if (abs(e.x - x) < e.halfW + side(e)) cost += 0.5f * max(0f, e.y + e.halfH + room(e) - y)
+            if (x < w * CORNER_X && y > h * CORNER_Y) cost += 15f
             if (!lastX.isNaN() && hypot(x - lastX, y - lastY) > 5f) cost += 8f
             if (cost < bestCost) cost += danger(px, py, x, y, near, 0f)
             if (cost < bestCost) {
@@ -138,10 +149,15 @@ class Planner(private val options: Options) {
 
     /** Where to be to hit something; right here if we already do. Once moving, it goes for the middle. */
     private fun aim(px: Float, py: Float, enemies: List<Track>): Float {
-        val ready = enemies.filter { it.y < py && it.age >= STEADY && it.vy < 150f }
+        val ready = enemies.filter { it.y < py && it.age >= KNOWN && it.vy < 150f }
         // A boss comes before the small ones around it, and there is no need to look for its middle.
         val targets = ready.filter { it.halfW >= BIG }.ifEmpty { ready }
-        if (aimX.isNaN() && targets.any { abs(it.x - px) < it.halfW * (if (it.halfW >= BIG) 0.9f else 0.7f) }) return px
+        if (aimX.isNaN()) {
+            // Many lose sight of each other for a moment, or pass by: only move once nothing is in line for a while.
+            if (targets.isEmpty() || targets.any { abs(it.x - px) < it.halfW + BEAM }) idle = 0
+            if (targets.isEmpty() || idle++ < PATIENCE) return px
+            idle = 0
+        }
         val from = if (aimX.isNaN()) px else aimX
         val target = targets.minByOrNull { abs(it.x - from) - 0.15f * it.y }
         aimX = target?.let { it.x + it.vx.coerceIn(-80f, 80f) * 0.3f } ?: Float.NaN
@@ -152,6 +168,7 @@ class Planner(private val options: Options) {
         }
         return aimX
     }
+
     /** Missiles of bosses hurt most, and already did when they seemed to pass just beside us. */
     private fun isMissile(b: Track) = b.kind == Kind.BULLET && b.halfW >= 5f && b.halfH >= 10f
 
@@ -196,11 +213,20 @@ class Planner(private val options: Options) {
         const val STEADY = 4
         const val CALM = 4
 
+        /** The same for enemies to line up with, which flash and explode a lot. */
+        const val KNOWN = 6
+
+        /** Our shots are this wide to either side, and how many frames to wait before following an enemy. */
+        const val BEAM = 3f
+        const val PATIENCE = 4
+
         /** Danger not worth moving for: a near miss, far ahead. */
         const val SLIGHT = 12f
         const val ROOMY = 2f
         const val REACH = BODY + MARGIN
         const val BIG = 18f
+        const val CORNER_X = 0.25f
+        const val CORNER_Y = 0.70f
         const val MISSILE = 6f
 
         /** Share of the top speed to count on; hoping for more would send us across the path of shots. */
@@ -222,6 +248,14 @@ class Brain(private val eyes: Eyes, private val options: Options) {
     private var playerX = Float.NaN
     private var playerY = Float.NaN
     private var travelAtFix = floatArrayOf(0f, 0f)
+    private var found = false
+    private var strayX = 0f
+    private var strayY = 0f
+    private var strays = 0
+    private var seenX = 0f
+    private var seenY = 0f
+    private var chain = 0
+    private var trustedAt = 0f
 
     /** [travelX]/[travelY] is the total drag distance commanded so far, in frame pixels. */
     fun onFrame(
@@ -247,14 +281,11 @@ class Brain(private val eyes: Eyes, private val options: Options) {
         travelAtFix = floatArrayOf(shownX, shownY)
 
         val sight = eyes.look(pixels, w, h, ignore, playerX, playerY)
-        val seen = sight.x != null && sight.y != null
-        if (sight.x != null && sight.y != null) {
-            // Even out small measuring errors, which would make the fighter tremble.
-            val ex = sight.x - playerX
-            val ey = sight.y - playerY
-            val trust = if (hypot(ex, ey) < 12f) 0.35f else 1f
-            playerX += ex * trust
-            playerY += ey * trust
+        val trust = if (sight.x != null && sight.y != null) trust(now, sight.x, sight.y, shownX, shownY) else 0f
+        val seen = trust > 0f
+        if (sight.x != null && sight.y != null && seen) {
+            playerX += (sight.x - playerX) * trust
+            playerY += (sight.y - playerY) * trust
             delay.observe(now, sight.x, sight.y)
         } else delay.lost()
         tracker.update(sight.blobs, dt)
@@ -298,8 +329,47 @@ class Brain(private val eyes: Eyes, private val options: Options) {
         )
     }
 
+    /**
+     * How far to follow a sighting. The fighter goes exactly where it is dragged, so where it should be is
+     * known better than what a single picture shows; only a lasting disagreement proves that wrong.
+     */
+    private fun trust(now: Float, x: Float, y: Float, shownX: Float, shownY: Float): Float {
+        val steady = hypot(x - seenX, y - seenY) < 25f
+        seenX = x
+        seenY = y
+        chain = if (steady) chain + 1 else 0
+        if (hypot(x - playerX, y - playerY) < NEAR) {
+            strays = 0
+            trustedAt = now
+            found = true
+            // Evens out small measuring errors, which would make the fighter tremble.
+            return 0.25f
+        }
+        // Sightings elsewhere vote for a place relative to the finger; wrong ones are scattered or do not follow it.
+        val ex = x - shownX - strayX
+        val ey = y - shownY - strayY
+        if (hypot(ex, ey) < 16f) {
+            strays++
+            strayX += ex * 0.25f
+            strayY += ey * 0.25f
+        } else if (--strays <= 0) {
+            strays = 1
+            strayX = x - shownX
+            strayY = y - shownY
+        }
+        // Should the finger tell nothing, for example while the player steers, go by the pictures alone.
+        val astray = now - trustedAt > ASTRAY && chain >= 4
+        if (found && strays < STRAYS && !astray) return 0f
+        strays = 0
+        trustedAt = now
+        found = true
+        return 1f
+    }
     private companion object {
         const val HUD_SECONDS = 2f
+        const val NEAR = 18f
+        const val STRAYS = 10
+        const val ASTRAY = 0.4f
     }
 }
 

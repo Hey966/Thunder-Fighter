@@ -82,7 +82,9 @@ class EyesTest {
     @Test
     fun aimsAtAnEnemyFromAfar() {
         val enemy = Track(Kind.ENEMY, 150f, 280f, 10f, 10f).also { it.age = 9 }
-        val to = Planner(Options()).plan(120f, 330f, w, h, listOf(enemy), listOf(enemy), emptyList())
+        val planner = Planner(Options())
+        // It waits a moment before following an enemy.
+        val to = (0..9).map { planner.plan(120f, 330f, w, h, listOf(enemy), listOf(enemy), emptyList()) }.last()
         assertEquals(true, to[1] > 360f)
         assertEquals(true, to[0] > 130f)
     }
@@ -104,5 +106,28 @@ class EyesTest {
         assertEquals(60f, kinds[Kind.BULLET]!!, 2f)
         assertEquals(120f, kinds[Kind.ENEMY]!!, 2f)
         assertEquals(200f, kinds[Kind.ITEM]!!, 2f)
+    }
+
+    @Test
+    fun leaningBeamsLeaveTheSpaceBesideThemFree() {
+        for (y in 200..400) box(80 + (y - 200) / 5, y, 3, 0, 0xF04020)
+        val blobs = look().blobs
+        assertEquals(setOf(Kind.BULLET), blobs.map { it.kind }.toSet())
+        assertEquals(true, blobs.all { it.halfW < 7f })
+        assertEquals(true, blobs.none { kotlin.math.abs(it.x - 110f) < it.halfW + 5f && kotlin.math.abs(it.y - 220f) < it.halfH })
+    }
+
+    @Test
+    fun aBossInPiecesIsOneEnemy() {
+        box(85, 130, 15, 20, 0xC06050)
+        box(122, 134, 18, 26, 0xC06050)
+        val boss = look().blobs.single { it.kind == Kind.ENEMY }
+        assertEquals(105f, boss.x, 3f)
+    }
+
+    @Test
+    fun skillButtonsAreNotEnemies() {
+        hull(27, 432, 12, 12)
+        assertEquals(emptyList<Blob>(), look().blobs.filter { it.kind == Kind.ENEMY })
     }
 }

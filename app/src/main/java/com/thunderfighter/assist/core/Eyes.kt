@@ -9,6 +9,9 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
+/** Whether this is where the bomb is, or above it the second skill that some modes have. */
+internal fun isButton(x: Float, y: Float, w: Int, h: Int) = x < w * 0.20f && y > h * 0.74f && y < h * 0.93f
+
 /** What was found in one frame. [x]/[y] is the fighter, or null when it is not on screen. */
 class Sight(val blobs: List<Blob>, val x: Float?, val y: Float?)
 
@@ -56,6 +59,8 @@ class Formation(private val leftX: Int, private val rightX: Int, private val fla
         for (cy in max(h / 5, py.toInt() - r)..min(h - 21, py.toInt() + r) step pace) for (cx in xs) {
             val far = if (reach == null) 0f else hypot(cx - px, cy - py)
             if (reach != null && far > reach) continue
+            // The skill buttons are bright, and purple skies pass for flames next to them.
+            if (reach == null && isButton(cx.toFloat(), cy.toFloat(), w, h)) continue
             val left = wing(w, h, cx + leftX, cy + flameY)
             val right = wing(w, h, cx + rightX, cy + flameY)
             // One wingman may be outside the picture or covered.
@@ -68,7 +73,7 @@ class Formation(private val leftX: Int, private val rightX: Int, private val fla
             if (wings < MIN_WINGS) continue
             val body = count(hull, w, h, cx - 9, cy - 10, cx + 9, cy + 10)
             val core = count(hull, w, h, cx - 4, cy - 7, cx + 4, cy + 7)
-            val s = wings * 60f + min(body, FULL_HULL) * 20f / FULL_HULL + core * 20f / 135f - 0.12f * far
+            val s = wings * 60f + min(body, FULL_HULL) * 20f / FULL_HULL + core * 20f / 135f - 0.3f * far
             if (s > best) {
                 best = s
                 mx = cx
@@ -182,11 +187,12 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
     val match get() = formation.score
 
     override fun look(pixels: IntArray, w: Int, h: Int, ignore: Box?, px: Float, py: Float): Sight {
-        val at = formation.find(pixels, w, h, px, py, if (missed < LOST) 36f + 14f * missed else null)
-        missed = if (at == null) missed + 1 else 0
+        val at = formation.find(pixels, w, h, px, py, if (missed < LOST) 26f + 5f * missed else null)
+        // Found somewhere else, keep looking everywhere until that place is trusted.
+        missed = if (at == null) missed + 1 else if (hypot(at.first - px, at.second - py) < 30f) 0 else max(missed, LOST)
         val found = vision.detect(withoutClouds(pixels, w, h), w, h, ignore)
         val gifts = gifts(pixels, w, h)
-        val sorted = found.mapNotNull { sort(it, w, h) }
+        val sorted = joined(found.mapNotNull { sort(it, w, h) }, h)
             .filter { b -> b.kind == Kind.ENEMY && b.halfW > 14f || gifts.none { hypot(it.x - b.x, it.y - b.y) < 12f } } + gifts
         val hulls = sorted.filter { it.kind == Kind.ENEMY && it.halfW >= 12f }
         val blobs = sorted.mapNotNull { b ->
@@ -321,6 +327,30 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
         return minOf(r, g, b) >= 135 && maxOf(r, g, b) - minOf(r, g, b) <= 45
     }
 
+    /** Bosses fall into many pieces, by colour and by the flashes of hits; joins what touches. */
+    private fun joined(blobs: List<Blob>, h: Int): List<Blob> {
+        val (pieces, others) = blobs.partition { it.kind == Kind.ENEMY && it.y < h * 0.55f }
+        val out = ArrayList<Blob>()
+        for (piece in pieces) {
+            var b = piece
+            while (true) {
+                val near = out.firstOrNull {
+                    abs(it.x - b.x) <= it.halfW + b.halfW + 5f && abs(it.y - b.y) <= it.halfH + b.halfH + 5f &&
+                        max(it.x + it.halfW, b.x + b.halfW) - min(it.x - it.halfW, b.x - b.halfW) <= HULL &&
+                        max(it.y + it.halfH, b.y + b.halfH) - min(it.y - it.halfH, b.y - b.halfH) <= HULL
+                } ?: break
+                out.remove(near)
+                val l = min(near.x - near.halfW, b.x - b.halfW)
+                val r = max(near.x + near.halfW, b.x + b.halfW)
+                val t = min(near.y - near.halfH, b.y - b.halfH)
+                val d = max(near.y + near.halfH, b.y + b.halfH)
+                b = Blob(Kind.ENEMY, (l + r) / 2, (t + d) / 2, (r - l) / 2, (d - t) / 2, near.area + b.area)
+            }
+            out += b
+        }
+        return out + others
+    }
+
     /** Falling rockets are black with a flame on top; only the flame has a colour of its own. */
     private fun withRocket(b: Blob, pixels: IntArray, w: Int, h: Int): Blob {
         val top = (b.y + b.halfH).toInt() + 2
@@ -340,12 +370,12 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
 
     /** Corrects or drops blobs by position and shape. */
     private fun sort(b: Blob, w: Int, h: Int): Blob? {
-        // Score and boss bars at the top, navigation bar at the bottom, bomb button in the corner.
+        // Score and boss bars at the top, navigation bar at the bottom, skill buttons in the corner.
         if (b.y < h * 0.08f || b.y > h * 0.97f) return null
-        if (b.x < w * 0.20f && b.y > h * 0.83f && b.y < h * 0.93f) return null
+        if (b.kind != Kind.BULLET && isButton(b.x, b.y, w, h)) return null
         return when (b.kind) {
             // Wide red things are damaged enemies, but the missiles of bosses are wide too, and longer still.
-            Kind.BULLET -> if (b.halfW > 7f && (b.halfW > 12f || b.halfH < b.halfW * 1.2f)) b.copy(kind = Kind.ENEMY) else b
+            Kind.BULLET -> if (!b.part && b.halfW > 7f && (b.halfW > 12f || b.halfH < b.halfW * 1.2f)) b.copy(kind = Kind.ENEMY) else b
             Kind.ENEMY -> b.takeIf { it.halfW >= 7f && it.halfH >= 6f && it.area >= 40 && it.area > 0.5f * it.halfW * it.halfH }
             Kind.ITEM -> b.takeIf {
                 it.halfW >= 3f && it.halfH >= 2.5f && it.halfH < it.halfW * 1.7f && it.halfW < it.halfH * 2.5f &&
@@ -359,6 +389,9 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
         // Frames without a match before its last position stops mattering.
         private const val LOST = 10
         private const val SMOOTH = 3
+
+        /** Largest size of an enemy. */
+        private const val HULL = 170f
         private const val CELL = 6
         private const val ROCKET = 18
         private const val RING = 14

@@ -3,6 +3,7 @@ package com.thunderfighter.assist.core
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.min
 
 enum class Kind(val label: String) {
     BACKGROUND("背景"),
@@ -55,6 +56,8 @@ class Palette(
 data class Blob(
     val kind: Kind, val x: Float, val y: Float,
     val halfW: Float, val halfH: Float, val area: Int,
+    /** A piece of something long, such as a beam. */
+    val part: Boolean = false,
 )
 
 data class Box(val left: Int, val top: Int, val right: Int, val bottom: Int) {
@@ -65,12 +68,14 @@ data class Box(val left: Int, val top: Int, val right: Int, val bottom: Int) {
 class Vision(private val palette: Palette, private val gaps: IntArray = NO_GAPS) {
     private var labels = ByteArray(0)
     private var stack = IntArray(0)
+    private var members = IntArray(0)
 
     fun detect(pixels: IntArray, w: Int, h: Int, ignore: Box? = null): List<Blob> {
         val n = w * h
         if (labels.size != n) {
             labels = ByteArray(n)
             stack = IntArray(n)
+            members = IntArray(n)
         }
         for (i in 0 until n) labels[i] = palette.classify(pixels[i]).toByte()
         if (ignore != null) {
@@ -81,7 +86,9 @@ class Vision(private val palette: Palette, private val gaps: IntArray = NO_GAPS)
         val out = ArrayList<Blob>()
         for (i in 0 until n) if (labels[i].toInt() != 0) {
             val blob = fill(i, w, h)
-            if (blob.area >= MIN_AREA[blob.kind.ordinal]) out += blob
+            if (blob.area < MIN_AREA[blob.kind.ordinal]) continue
+            if (blob.kind == Kind.BULLET && blob.halfH >= LONG && blob.halfW <= WIDE && blob.halfH > blob.halfW * 1.6f) slice(blob, w, out)
+            else out += blob
         }
         return out
     }
@@ -101,7 +108,7 @@ class Vision(private val palette: Palette, private val gaps: IntArray = NO_GAPS)
             val p = stack[--top]
             val x = p % w
             val y = p / w
-            area++
+            members[area++] = p
             if (x < minX) minX = x
             if (x > maxX) maxX = x
             if (y < minY) minY = y
@@ -122,7 +129,44 @@ class Vision(private val palette: Palette, private val gaps: IntArray = NO_GAPS)
         )
     }
 
+    /** Beams bend and lean, so one box around them would cover much free space, or hide what is between two. */
+    private fun slice(b: Blob, w: Int, out: ArrayList<Blob>) {
+        val left = (b.x - b.halfW).toInt()
+        val bottom = (b.y + b.halfH).toInt() - 1
+        val count = (b.halfH * 2).toInt() / SLICE + 1
+        val cols = (b.halfW * 2).toInt() + 1
+        // Counted from the lower end, so that the slices of an advancing beam advance with it.
+        val used = IntArray(count * cols)
+        for (i in 0 until b.area) used[(bottom - members[i] / w) / SLICE * cols + members[i] % w - left]++
+        for (k in 0 until count) {
+            var x = 0
+            while (x < cols) {
+                if (used[k * cols + x] == 0) {
+                    x++
+                    continue
+                }
+                val from = x
+                var to = x
+                var area = 0
+                while (x < cols && x - to <= 3) {
+                    if (used[k * cols + x] > 0) {
+                        to = x
+                        area += used[k * cols + x]
+                    }
+                    x++
+                }
+                if (area < 6) continue
+                val half = SLICE / 2f
+                out += Blob(b.kind, left + (from + to + 1) / 2f, bottom + 1 - k * SLICE - half, (to - from + 1) / 2f, half, area, true)
+            }
+        }
+    }
+
     private companion object {
+        const val LONG = 18f
+        const val WIDE = 30f
+        const val SLICE = 16
+
         // Indexed by Kind.ordinal, in pixels of the downscaled frame.
         val MIN_AREA = intArrayOf(0, 12, 3, 30, 8)
 
@@ -170,7 +214,12 @@ class Tracker {
                 if (b.kind != t.kind) continue
                 val dx = abs(b.x - t.x)
                 val dy = abs(b.y - t.y)
-                if (dx <= gate && dy <= gate) pairs += Pair(t, b, dx * dx + dy * dy)
+                // Large enemies flash and lose pieces, which moves their middle, but they stay the same size roughly.
+                val slack = if (t.kind == Kind.ENEMY) 0.5f else 0f
+                if (dx > gate + slack * min(t.halfW, 60f) || dy > gate + slack * min(t.halfH, 60f)) continue
+                val dw = (b.halfW - t.halfW) * slack
+                val dh = (b.halfH - t.halfH) * slack
+                pairs += Pair(t, b, dx * dx + dy * dy + dw * dw + dh * dh)
             }
         }
         pairs.sortBy { it.distance }
@@ -182,7 +231,7 @@ class Tracker {
             usedBlobs += p.blob
             val t = p.track
             // x/y already hold the prediction, so the residual corrects the velocity.
-            val gain = if (t.kind == Kind.BULLET) max(0.12f, 1f / (t.age + 1)) else if (t.age == 0) 1f else 0.25f
+            val gain = if (t.kind == Kind.BULLET) max(0.12f, 1f / (t.age + 1)) else if (t.age == 0) 1f else if (t.halfW >= 18f) 0.1f else 0.25f
             if (dt > 0f) {
                 t.vx += gain * (p.blob.x - t.x) / dt
                 t.vy += gain * (p.blob.y - t.y) / dt

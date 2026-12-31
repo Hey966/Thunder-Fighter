@@ -1,9 +1,13 @@
 package com.thunderfighter.assist.core
 
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /** What was found in one frame. [x]/[y] is the fighter, or null when it is not on screen. */
 class Sight(val blobs: List<Blob>, val x: Float?, val y: Float?)
@@ -170,6 +174,9 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
     private val vision = Vision(Palette(samples, tolerance, ::classify), intArrayOf(1, 1, 1, 3, 2))
     private var missed = LOST
     private var clean = IntArray(0)
+    private var ring = BooleanArray(0)
+    private var ringSum = IntArray(0)
+    private var scores = ByteArray(0)
 
     /** Quality of the last fighter match, for diagnosis. */
     val match get() = formation.score
@@ -178,7 +185,9 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
         val at = formation.find(pixels, w, h, px, py, if (missed < LOST) 36f + 14f * missed else null)
         missed = if (at == null) missed + 1 else 0
         val found = vision.detect(withoutClouds(pixels, w, h), w, h, ignore)
+        val gifts = gifts(pixels, w, h)
         val sorted = found.mapNotNull { sort(it, w, h) }
+            .filter { b -> b.kind == Kind.ENEMY && b.halfW > 14f || gifts.none { hypot(it.x - b.x, it.y - b.y) < 12f } } + gifts
         val hulls = sorted.filter { it.kind == Kind.ENEMY && it.halfW >= 12f }
         val blobs = sorted.mapNotNull { b ->
             when {
@@ -224,6 +233,87 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
         return clean
     }
 
+    /** Pickups worth fetching: a yellow, green or cyan symbol inside a turning cyan ring. */
+    private fun gifts(pixels: IntArray, w: Int, h: Int): List<Blob> {
+        val stride = w + 1
+        if (ringSum.size != stride * (h + 1)) {
+            ringSum = IntArray(stride * (h + 1))
+            ring = BooleanArray(w * h)
+            scores = ByteArray(w * h)
+        }
+        for (y in 0 until h) {
+            var n = 0
+            for (x in 0 until w) {
+                val on = isRing(pixels[y * w + x])
+                ring[y * w + x] = on
+                if (on) n++
+                ringSum[(y + 1) * stride + x + 1] = ringSum[y * stride + x + 1] + n
+            }
+        }
+        scores.fill(-1)
+        val out = ArrayList<Blob>()
+        for (y in h / 10 and -2 until h - RING - 2 step 2) for (x in 4 until w - 4 step 2) {
+            if (!isSymbol(pixels[y * w + x]) || ringIn(x, y, RING + 8, w, h) < RING_AREA) continue
+            if (out.any { hypot(it.x - x, it.y - y) < RING }) continue
+            var best = 0
+            var bx = 0
+            var by = 0
+            for (cy in max(0, y - 8)..min(h - RING - 2, y + 8) step 2) for (cx in max(0, x - 8)..min(w - 1, x + 8) step 2) {
+                val i = cy * w + cx
+                if (scores[i] < 0) scores[i] = if (ringIn(cx, cy, RING, w, h) < RING_AREA) 0 else ringAt(cx, cy, w, h).toByte()
+                if (scores[i] > best) {
+                    best = scores[i].toInt()
+                    bx = cx
+                    by = cy
+                }
+            }
+            if (best < RING_MIN) continue
+            // Beams crossing by chance leave the middle empty.
+            var full = 0
+            for (cy in by - 5..by + 5) for (cx in bx - 5..bx + 5)
+                if (cx in 0 until w && cy in 0 until h && isSymbol(pixels[cy * w + cx])) full++
+            if (full >= 40) out += Blob(Kind.ITEM, bx.toFloat(), by.toFloat(), 12f, 12f, full)
+        }
+        return out
+    }
+
+    private fun ringIn(x: Int, y: Int, reach: Int, w: Int, h: Int): Int {
+        val l = max(0, x - reach)
+        val r = min(w, x + reach + 1)
+        val t = max(0, y - reach) * (w + 1)
+        val b = min(h, y + reach + 1) * (w + 1)
+        return ringSum[b + r] - ringSum[b + l] - ringSum[t + r] + ringSum[t + l]
+    }
+
+    /** In how many of 24 directions there is a ring around this point; 0 as soon as it cannot be one. */
+    private fun ringAt(cx: Int, cy: Int, w: Int, h: Int): Int {
+        var n = 0
+        for (i in 0 until 24) {
+            if (n + 24 - i < RING_MIN) return 0
+            for (k in i * 4 until i * 4 + 4) {
+                val qx = cx + RING_X[k]
+                val qy = cy + RING_Y[k]
+                if (qx in 0 until w && qy in 0 until h && ring[qy * w + qx]) {
+                    n++
+                    break
+                }
+            }
+        }
+        return n
+    }
+    private fun isRing(c: Int): Boolean {
+        val r = (c shr 16) and 255
+        val b = c and 255
+        return b >= 170 && ((c shr 8) and 255) >= 130 && b - r >= 70
+    }
+
+    private fun isSymbol(c: Int): Boolean {
+        val r = (c shr 16) and 255
+        val g = (c shr 8) and 255
+        val b = c and 255
+        return (r >= 200 && g >= 120 && b <= 90) || (g >= 110 && g - r >= 50 && g - b >= 50) || (r <= 60 && g >= 190 && b >= 190)
+    }
+
     private fun isWhite(c: Int): Boolean {
         val r = (c shr 16) and 255
         val g = (c shr 8) and 255
@@ -254,7 +344,8 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
         if (b.y < h * 0.08f || b.y > h * 0.97f) return null
         if (b.x < w * 0.20f && b.y > h * 0.83f && b.y < h * 0.93f) return null
         return when (b.kind) {
-            Kind.BULLET -> if (b.halfW > 7f) b.copy(kind = Kind.ENEMY) else b
+            // Wide red things are damaged enemies, but the missiles of bosses are wide too, and longer still.
+            Kind.BULLET -> if (b.halfW > 7f && (b.halfW > 12f || b.halfH < b.halfW * 1.2f)) b.copy(kind = Kind.ENEMY) else b
             Kind.ENEMY -> b.takeIf { it.halfW >= 7f && it.halfH >= 6f && it.area >= 40 && it.area > 0.5f * it.halfW * it.halfH }
             Kind.ITEM -> b.takeIf {
                 it.halfW >= 3f && it.halfH >= 2.5f && it.halfH < it.halfW * 1.7f && it.halfW < it.halfH * 2.5f &&
@@ -270,6 +361,11 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
         private const val SMOOTH = 3
         private const val CELL = 6
         private const val ROCKET = 18
+        private const val RING = 14
+        private const val RING_MIN = 15
+        private const val RING_AREA = 50
+        private val RING_X = IntArray(96) { ((RING - 3 + it % 4) * cos(it / 4 * PI / 12)).roundToInt() }
+        private val RING_Y = IntArray(96) { ((RING - 3 + it % 4) * sin(it / 4 * PI / 12)).roundToInt() }
 
         fun classify(r: Int, g: Int, b: Int): Kind {
             val high = maxOf(r, g, b)

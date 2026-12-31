@@ -81,7 +81,7 @@ class EyesTest {
 
     @Test
     fun aimsAtAnEnemyFromAfar() {
-        val enemy = Track(Kind.ENEMY, 150f, 280f, 10f, 10f)
+        val enemy = Track(Kind.ENEMY, 150f, 280f, 10f, 10f).also { it.age = 9 }
         val to = Planner(Options()).plan(120f, 330f, w, h, listOf(enemy), listOf(enemy), emptyList())
         assertEquals(true, to[1] > 360f)
         assertEquals(true, to[0] > 130f)

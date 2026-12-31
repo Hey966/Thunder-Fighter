@@ -1,6 +1,8 @@
 package com.thunderfighter.assist.core
 
 import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.max
 
 enum class Kind(val label: String) {
     BACKGROUND("背景"),
@@ -141,6 +143,9 @@ class Track(
     /** First seen on top of our own fighter, so it is a shot, a flash or a caption of ours. */
     var ours = false
 
+    /** Not looked at yet by [Brain]. */
+    var fresh = true
+
     /** Seconds this object has stayed in one place. */
     var still = 0f
     var anchorX = x
@@ -177,7 +182,7 @@ class Tracker {
             usedBlobs += p.blob
             val t = p.track
             // x/y already hold the prediction, so the residual corrects the velocity.
-            val gain = if (t.age == 0) 1f else 0.4f
+            val gain = if (t.kind == Kind.BULLET) max(0.12f, 1f / (t.age + 1)) else if (t.age == 0) 1f else 0.25f
             if (dt > 0f) {
                 t.vx += gain * (p.blob.x - t.x) / dt
                 t.vy += gain * (p.blob.y - t.y) / dt
@@ -201,7 +206,17 @@ class Tracker {
             val t = it.next()
             if (t !in usedTracks && (t.age == 0 || ++t.misses > 2)) it.remove()
         }
-        for (b in blobs) if (b !in usedBlobs) tracks += Track(b.kind, b.x, b.y, b.halfW, b.halfH)
+        val known = usedTracks.filter { it.age >= 2 }
+        for (b in blobs) if (b !in usedBlobs) tracks += Track(b.kind, b.x, b.y, b.halfW, b.halfH).also { t ->
+            // Most likely part of the same salvo, or of the same object seen in pieces.
+            val like = known.filter { it.kind == t.kind && hypot(it.x - t.x, it.y - t.y) < 45f }
+                .minByOrNull { hypot(it.x - t.x, it.y - t.y) }
+            if (like != null) {
+                t.vx = like.vx
+                t.vy = like.vy
+                t.age = 1
+            }
+        }
     }
 
     private companion object {

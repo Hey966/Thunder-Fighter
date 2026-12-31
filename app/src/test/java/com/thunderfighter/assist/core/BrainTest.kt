@@ -9,6 +9,8 @@ import kotlin.math.min
 class BrainTest {
     private val w = 240
     private val h = 520
+    private val path = java.util.concurrent.ConcurrentHashMap<Int, Float>()
+    private val turns = java.util.concurrent.ConcurrentHashMap<Int, Int>()
 
     private fun render(sim: ArenaSim): IntArray {
         val px = IntArray(w * h) { ArenaSim.BACKGROUND }
@@ -20,12 +22,24 @@ class BrainTest {
         return px
     }
 
+    /** Sees as badly as the game eyes do: shaky, with gaps, and with shots falling into pieces. */
+    private class PoorEyes(private val eyes: Eyes, seed: Int) : Eyes {
+        private val random = kotlin.random.Random(seed)
+        private fun off(by: Float) = (random.nextFloat() * 2 - 1) * by
+        override fun look(pixels: IntArray, w: Int, h: Int, ignore: Box?, px: Float, py: Float): Sight {
+            val s = eyes.look(pixels, w, h, ignore, px, py)
+            val blobs = s.blobs.filter { random.nextFloat() > 0.08f }.map { it.copy(x = it.x + off(2f), y = it.y + off(2f)) }
+            return if (random.nextFloat() < 0.08f) Sight(blobs, null, null) else Sight(blobs, s.x?.plus(off(3f)), s.y?.plus(off(3f)))
+        }
+    }
+
     /** Plays 60 s through rendered frames, with frames reaching the brain [delay] ticks late. */
-    private fun play(seed: Int, bot: Boolean, options: Options = Options(), delay: Int = 5): ArenaSim {
+    private fun play(seed: Int, bot: Boolean, options: Options = Options(), delay: Int = 5, poor: Boolean = false): ArenaSim {
         val sim = ArenaSim(w.toFloat(), h.toFloat(), seed)
-        val brain = Brain(ColourEyes(ArenaSim.palette), options)
+        val brain = Brain(ColourEyes(ArenaSim.palette).let { if (poor) PoorEyes(it, seed) else it }, options)
         val dt = 1f / 60
         val pending = ArrayDeque<IntArray>()
+        var side = 0f
         var travelX = 0f
         var travelY = 0f
         var goalX = 0f
@@ -49,6 +63,11 @@ class BrainTest {
                 travelX += dx * k
                 travelY += dy * k
                 sim.drag(dx * k, dy * k)
+                path.merge(seed, hypot(dx * k, dy * k), Float::plus)
+                if (kotlin.math.abs(dx * k) > 0.5f) {
+                    if (side * dx < 0) turns.merge(seed, 1, Int::plus)
+                    side = dx
+                }
             }
         }
         return sim
@@ -135,9 +154,52 @@ class BrainTest {
             "hits=${l.sumOf { it.hits }} rams=${l.sumOf { it.rams }} kills=${l.sumOf { it.kills }} items=${l.sumOf { it.collected }}/${l.sumOf { it.itemsSpawned }}"
         }
         println("idle ${report(idle)}")
-        println("bot  ${report(bot)}")
+        println("bot  ${report(bot)} speed=${path.values.sum().toInt() / 360} turns=${turns.values.sum() / 360f}")
         assertTrue("dodging", bot.sumOf { it.hits } * 4 < idle.sumOf { it.hits })
-        assertTrue("aiming", bot.sumOf { it.kills } * 2 > idle.sumOf { it.kills } * 3)
+        // Holding still and keeping clear of shots matter more than the last few kills.
+        assertTrue("aiming", bot.sumOf { it.kills } * 4 > idle.sumOf { it.kills } * 5)
+        assertTrue("shaking", turns.values.sum() / 360f < 2f)
         assertTrue("collecting", bot.sumOf { it.collected } * 10 > bot.sumOf { it.itemsSpawned } * 6)
+    }
+
+    @Test
+    fun staysCalmWithPoorSight() {
+        val bot = (1..6).toList().parallelStream().map { play(it, true, poor = true) }.toList()
+        println(
+            "poor hits=${bot.sumOf { it.hits }} rams=${bot.sumOf { it.rams }} kills=${bot.sumOf { it.kills }} " +
+                "items=${bot.sumOf { it.collected }} speed=${path.values.sum().toInt() / 360} turns=${turns.values.sum() / 360f}",
+        )
+        assertTrue("dodging", bot.sumOf { it.hits } < 60)
+        assertTrue("shaking", turns.values.sum() / 360f < 5f)
+    }
+
+    @Test
+    fun holdsStillWithoutAReason() {
+        val brain = Brain(ColourEyes(ArenaSim.palette), Options())
+        for (i in 0..60) {
+            // Already below the enemy, and the shot passes well clear.
+            val px = frame(
+                intArrayOf(110, 390, 130, 410, ArenaSim.PLAYER),
+                intArrayOf(100, 60, 130, 80, ArenaSim.ENEMY),
+                intArrayOf(200, 100 + i * 5, 206, 106 + i * 5, ArenaSim.BULLET),
+            )
+            val d = brain.onFrame(px, w, h, i / 30.0, 0f, 0f)
+            assertEquals(0f, hypot(d.dx, d.dy), 0.01f)
+        }
+    }
+
+    @Test
+    fun shotsFallingApartNextToTheFighterStillCount() {
+        val brain = Brain(ColourEyes(ArenaSim.palette), Options())
+        var d: Decision? = null
+        for (i in 0..14) {
+            val y = 320 + i * 4
+            // One long streak splits in two just before it arrives.
+            val shot = if (i < 13) arrayOf(intArrayOf(124, y - 20, 130, y, ArenaSim.BULLET))
+            else arrayOf(intArrayOf(124, y - 20, 130, y - 12, ArenaSim.BULLET), intArrayOf(124, y - 8, 130, y, ArenaSim.BULLET))
+            d = brain.onFrame(frame(intArrayOf(110, 390, 130, 410, ArenaSim.PLAYER), *shot), w, h, i / 30.0, 0f, 0f)
+        }
+        assertEquals(2, d!!.bullets)
+        assertTrue("dx=${d.dx}", d.dx < -5f)
     }
 }

@@ -25,10 +25,16 @@ data class Decision(
     val bullets: Int, val enemies: Int, val items: Int,
 )
 
-/** Picks a nearby position that avoids predicted collisions, then favours items and targets. */
+/**
+ * Holds still unless there is a reason to move: an item to fetch, an enemy to line up with, or something
+ * about to hit. Avoiding collisions always comes first.
+ */
 class Planner(private val options: Options) {
     private var lastX = Float.NaN
     private var lastY = Float.NaN
+    private var dodging = false
+    private var calm = 0
+    private var aimX = Float.NaN
 
     fun plan(
         px: Float, py: Float, w: Int, h: Int,
@@ -39,57 +45,85 @@ class Planner(private val options: Options) {
         // Stay low: shots reach the top anyway, and distance is time to dodge.
         val minY = h * 0.44f
         val maxY = h * 0.90f
-        val homeY = h * 0.78f
-        var goalX = w / 2f
-        var goalY = homeY
-        var pull = 0.10f
+        var goalX = px
+        var goalY = py.coerceIn(h * 0.66f, h * 0.84f)
+        var pull = 0.2f
 
         // Let items come down, shooting meanwhile, rather than climbing up to the enemies for them.
         val item = if (options.collect)
-            items.filter { it.y + it.vy * 0.5f > h * 0.48f }.minByOrNull { hypot(it.x - px, it.y - py) } else null
-        val enemy = if (options.attack)
-            enemies.filter { it.y < py }.minByOrNull { abs(it.x - px) - 0.15f * it.y } else null
+            items.filter {
+                // Small ones must be falling, and not trail us: glints of our own exhaust look like crystals.
+                it.age >= STEADY && it.y + it.vy * 0.5f > h * 0.48f && (it.halfW >= 10f ||
+                    it.vy > 10f && (it.y < py + 8f || hypot(it.x - px, it.y - py) > 45f))
+            }.minByOrNull { hypot(it.x - px, it.y - py) } else null
         if (item != null) {
             val eta = min(1f, hypot(item.x - px, item.y - py) / options.maxSpeed)
             goalX = item.x + item.vx * eta
-            goalY = max(item.y + item.vy * eta, h * 0.55f)
+            goalY = item.y + item.vy * eta
             pull = 0.35f
-        } else if (enemy != null) {
-            goalX = enemy.x + enemy.vx * 0.3f
-            pull = 0.35f
-        }
+            aimX = Float.NaN
+        } else if (options.attack) goalX = aim(px, py, enemies)
         // Right below an enemy there is no time to react, and it may ram us: aim from afar.
         val above = enemies.filter { it.y < h * 0.65f }
         for (e in above) if (abs(e.x - goalX) < e.halfW + side(e)) goalY = max(goalY, e.y + e.halfH + room(e))
         goalX = goalX.coerceIn(minX, maxX)
         goalY = goalY.coerceIn(minY, maxY)
+        if (hypot(goalX - px, goalY - py) < 7f) {
+            goalX = px
+            goalY = py
+        }
 
         // Only threats whose path comes near the positions considered below can matter.
+        val far = max(RADII.last(), hypot(goalX - px, goalY - py)) + REACH + ROOMY + MISSILE
         val near = threats.filter { b ->
-            val reachX = RADII.last() + REACH + b.halfW
-            val reachY = RADII.last() + REACH + b.halfH
+            val reachX = far + b.halfW
+            val reachY = far + b.halfH
             val dx = b.x - px
             val dy = b.y - py
             val ex = dx + b.vx * HORIZON
             val ey = dy + b.vy * HORIZON
             min(dx, ex) < reachX && max(dx, ex) > -reachX && min(dy, ey) < reachY && max(dy, ey) > -reachY
         }
+        // Moving by choice needs plenty of room; without it, wait here as long as here is safe.
+        // After a dodge, move only once that has been safe for a moment; otherwise we would shake.
+        val stay = goalX == px && goalY == py
+        calm = if (danger(px, py, goalX, goalY, near, if (stay) 0f else ROOMY) < SLIGHT) calm + 1 else 0
+        val free = calm > 0 && (!dodging || calm >= CALM)
+        if (free || (!stay && danger(px, py, px, py, near, 0f) < SLIGHT)) {
+            if (free) {
+                dodging = false
+                return floatArrayOf(goalX, goalY)
+            }
+            // Come as close as there is room.
+            if (!dodging) for (part in PARTS) {
+                val x = px + (goalX - px) * part
+                val y = py + (goalY - py) * part
+                if (danger(px, py, x, y, near, ROOMY) < SLIGHT) return floatArrayOf(x, y)
+            }
+            return floatArrayOf(px, py)
+        }
+        if (!dodging) {
+            dodging = true
+            lastX = Float.NaN
+        }
+
         var bestCost = Float.MAX_VALUE
         var bestX = px
         var bestY = py
         fun consider(cx: Float, cy: Float) {
             val x = cx.coerceIn(minX, maxX)
             val y = cy.coerceIn(minY, maxY)
-            var cost = pull * hypot(x - goalX, y - goalY)
+            var cost = pull * hypot(x - goalX, y - goalY) + 0.05f * hypot(x - px, y - py)
             for (e in above) if (abs(e.x - x) < e.halfW + side(e)) cost += 0.5f * max(0f, e.y + e.halfH + room(e) - y)
-            if (!lastX.isNaN()) cost += 0.03f * min(60f, hypot(x - lastX, y - lastY))
-            if (cost < bestCost) cost += danger(px, py, x, y, near)
+            if (!lastX.isNaN() && hypot(x - lastX, y - lastY) > 5f) cost += 8f
+            if (cost < bestCost) cost += danger(px, py, x, y, near, 0f)
             if (cost < bestCost) {
                 bestCost = cost
                 bestX = x
                 bestY = y
             }
         }
+        if (!lastX.isNaN()) consider(lastX, lastY)
         consider(px, py)
         consider(goalX, goalY)
         for (radius in RADII) for (i in 0 until 16) {
@@ -98,27 +132,47 @@ class Planner(private val options: Options) {
         }
         lastX = bestX
         lastY = bestY
+        if (hypot(bestX - px, bestY - py) < 4f) return floatArrayOf(px, py)
         return floatArrayOf(bestX, bestY)
     }
+
+    /** Where to be to hit something; right here if we already do. Once moving, it goes for the middle. */
+    private fun aim(px: Float, py: Float, enemies: List<Track>): Float {
+        val ready = enemies.filter { it.y < py && it.age >= STEADY && it.vy < 150f }
+        // A boss comes before the small ones around it, and there is no need to look for its middle.
+        val targets = ready.filter { it.halfW >= BIG }.ifEmpty { ready }
+        if (aimX.isNaN() && targets.any { abs(it.x - px) < it.halfW * (if (it.halfW >= BIG) 0.9f else 0.7f) }) return px
+        val from = if (aimX.isNaN()) px else aimX
+        val target = targets.minByOrNull { abs(it.x - from) - 0.15f * it.y }
+        aimX = target?.let { it.x + it.vx.coerceIn(-80f, 80f) * 0.3f } ?: Float.NaN
+        if (aimX.isNaN()) return px
+        if (abs(aimX - px) < 7f) {
+            aimX = Float.NaN
+            return px
+        }
+        return aimX
+    }
+    /** Missiles of bosses hurt most, and already did when they seemed to pass just beside us. */
+    private fun isMissile(b: Track) = b.kind == Kind.BULLET && b.halfW >= 5f && b.halfH >= 10f
 
     /** Free space to leave below an enemy, and beside it. */
     private fun room(e: Track) = if (e.halfW >= BIG) 150f else 80f
     private fun side(e: Track) = if (e.halfW >= BIG) 40f else 15f
 
-    private fun danger(px: Float, py: Float, tx: Float, ty: Float, threats: List<Track>): Float {
+    private fun danger(px: Float, py: Float, tx: Float, ty: Float, threats: List<Track>, extra: Float): Float {
         val distance = hypot(tx - px, ty - py)
         var total = 0f
         var t = 0f
         while (t <= HORIZON) {
-            val f = if (distance < 0.01f) 1f else min(1f, options.maxSpeed * t / distance)
+            val f = if (distance < 0.01f) 1f else min(1f, options.maxSpeed * PACE * t / distance)
             val x = px + (tx - px) * f
             val y = py + (ty - py) * f
-            val soon = 1.2f - t
+            val soon = 1f - t
             for (b in threats) {
-                val dx = max(0f, abs(b.x + b.vx * t - x) - b.halfW)
+                val dx = max(0f, abs(b.x + b.vx * t - x) - b.halfW - (if (isMissile(b)) MISSILE else 0f))
                 val dy = max(0f, abs(b.y + b.vy * t - y) - b.halfH)
-                if (dx > REACH || dy > REACH) continue
-                val gap = hypot(dx, dy) - BODY
+                if (dx > REACH + extra || dy > REACH + extra) continue
+                val gap = hypot(dx, dy) - BODY - extra
                 if (gap <= 0f) total += 400f * soon
                 else if (gap < MARGIN) {
                     val k = 1f - gap / MARGIN
@@ -132,12 +186,25 @@ class Planner(private val options: Options) {
 
     private companion object {
         val RADII = floatArrayOf(7f, 16f, 32f, 60f, 100f)
-        const val HORIZON = 0.9f
+        val PARTS = floatArrayOf(0.7f, 0.4f)
+        const val HORIZON = 0.7f
         const val STEP = 0.04f
-        const val BODY = 6f
-        const val MARGIN = 9f
+        const val BODY = 12f
+        const val MARGIN = 7f
+
+        /** Frames something must have been seen before it is worth moving for. */
+        const val STEADY = 4
+        const val CALM = 4
+
+        /** Danger not worth moving for: a near miss, far ahead. */
+        const val SLIGHT = 12f
+        const val ROOMY = 2f
         const val REACH = BODY + MARGIN
         const val BIG = 18f
+        const val MISSILE = 6f
+
+        /** Share of the top speed to count on; hoping for more would send us across the path of shots. */
+        const val PACE = 0.7f
     }
 }
 
@@ -182,13 +249,23 @@ class Brain(private val eyes: Eyes, private val options: Options) {
         val sight = eyes.look(pixels, w, h, ignore, playerX, playerY)
         val seen = sight.x != null && sight.y != null
         if (sight.x != null && sight.y != null) {
-            playerX = sight.x
-            playerY = sight.y
-            delay.observe(now, playerX, playerY)
+            // Even out small measuring errors, which would make the fighter tremble.
+            val ex = sight.x - playerX
+            val ey = sight.y - playerY
+            val trust = if (hypot(ex, ey) < 12f) 0.35f else 1f
+            playerX += ex * trust
+            playerY += ey * trust
+            delay.observe(now, sight.x, sight.y)
         } else delay.lost()
         tracker.update(sight.blobs, dt)
-        for (t in tracker.tracks) if (t.age == 0) {
-            t.ours = hypot(t.x - playerX, t.y - playerY) < (if (t.kind == Kind.ENEMY) 40f else 24f)
+        for (t in tracker.tracks) if (t.fresh) {
+            t.fresh = false
+            // Not if something hostile was there already: shots merge and split while they arrive.
+            t.ours = hypot(t.x - playerX, t.y - playerY) < (if (t.kind == Kind.ENEMY) 40f else 24f) &&
+                tracker.tracks.none {
+                    it !== t && !it.fresh && !it.ours && it.kind == t.kind &&
+                        abs(it.x - t.x) < it.halfW + t.halfW + 20f && abs(it.y - t.y) < it.halfH + t.halfH + 20f
+                }
         } else if (t.kind == Kind.ENEMY && t.age >= 3 && t.vy < -120f) t.ours = true // Our own missile.
 
         val lead = delay.seconds

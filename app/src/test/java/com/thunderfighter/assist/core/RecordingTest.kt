@@ -28,12 +28,15 @@ class RecordingTest {
         val perRow = 8
         val sheet = BufferedImage(w * perRow, h * maxOf(1, (shots.size + perRow - 1) / perRow), BufferedImage.TYPE_INT_RGB)
         var seen = 0
+        var work = 0L
         var shot = 0
         val log = File(dir, "replay.csv").printWriter()
         log.println("t,seen,match,x,y,bullets,enemies,items,dx,dy")
         for (f in files) {
             val (px, img) = load(f)
+            val began = System.nanoTime()
             val d = brain.onFrame(px, w, h, time(f), 0f, 0f)
+            work += System.nanoTime() - began
             if (d.playerSeen) seen++
             log.println("${time(f)},${d.playerSeen},${eyes.match},${d.playerX},${d.playerY},${d.bullets},${d.enemies},${d.items},${d.dx},${d.dy}")
             if (shot < shots.size && time(f) >= shots[shot]) {
@@ -57,6 +60,6 @@ class RecordingTest {
         }
         log.close()
         ImageIO.write(sheet, "png", File(dir, "replay.png"))
-        println("fighter seen in $seen of ${files.size} frames")
+        println("fighter seen in $seen of ${files.size} frames, %.1f ms each".format(work / 1e6 / files.size))
     }
 }

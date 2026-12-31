@@ -19,7 +19,7 @@ object Engine {
     const val FRAME_WIDTH = 240
 
     /** Receives every frame, on the capture thread. The array is reused afterwards. */
-    @Volatile var onFrame: ((IntArray, Int, Int) -> Unit)? = null
+    @Volatile var onFrame: ((IntArray, Int, Int, Mirror) -> Unit)? = null
     @Volatile var onCaptureStopped: (() -> Unit)? = null
     @Volatile var capturing = false
     @Volatile var wantSnapshot = false

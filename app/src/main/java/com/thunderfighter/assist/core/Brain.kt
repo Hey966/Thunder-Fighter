@@ -36,25 +36,31 @@ class Planner(private val options: Options) {
     ): FloatArray {
         val minX = w * 0.06f
         val maxX = w * 0.94f
-        val minY = h * 0.38f
+        // Stay low: shots reach the top anyway, and distance is time to dodge.
+        val minY = h * 0.44f
         val maxY = h * 0.90f
         val homeY = h * 0.78f
         var goalX = w / 2f
         var goalY = homeY
         var pull = 0.10f
 
-        val item = if (options.collect) items.minByOrNull { hypot(it.x - px, it.y - py) } else null
+        // Let items come down, shooting meanwhile, rather than climbing up to the enemies for them.
+        val item = if (options.collect)
+            items.filter { it.y + it.vy * 0.5f > h * 0.48f }.minByOrNull { hypot(it.x - px, it.y - py) } else null
         val enemy = if (options.attack)
             enemies.filter { it.y < py }.minByOrNull { abs(it.x - px) - 0.15f * it.y } else null
         if (item != null) {
             val eta = min(1f, hypot(item.x - px, item.y - py) / options.maxSpeed)
             goalX = item.x + item.vx * eta
-            goalY = item.y + item.vy * eta
+            goalY = max(item.y + item.vy * eta, h * 0.55f)
             pull = 0.35f
         } else if (enemy != null) {
             goalX = enemy.x + enemy.vx * 0.3f
             pull = 0.35f
         }
+        // Right below an enemy there is no time to react, and it may ram us: aim from afar.
+        val above = enemies.filter { it.y < h * 0.65f }
+        for (e in above) if (abs(e.x - goalX) < e.halfW + side(e)) goalY = max(goalY, e.y + e.halfH + room(e))
         goalX = goalX.coerceIn(minX, maxX)
         goalY = goalY.coerceIn(minY, maxY)
 
@@ -75,6 +81,7 @@ class Planner(private val options: Options) {
             val x = cx.coerceIn(minX, maxX)
             val y = cy.coerceIn(minY, maxY)
             var cost = pull * hypot(x - goalX, y - goalY)
+            for (e in above) if (abs(e.x - x) < e.halfW + side(e)) cost += 0.5f * max(0f, e.y + e.halfH + room(e) - y)
             if (!lastX.isNaN()) cost += 0.03f * min(60f, hypot(x - lastX, y - lastY))
             if (cost < bestCost) cost += danger(px, py, x, y, near)
             if (cost < bestCost) {
@@ -93,6 +100,10 @@ class Planner(private val options: Options) {
         lastY = bestY
         return floatArrayOf(bestX, bestY)
     }
+
+    /** Free space to leave below an enemy, and beside it. */
+    private fun room(e: Track) = if (e.halfW >= BIG) 150f else 80f
+    private fun side(e: Track) = if (e.halfW >= BIG) 40f else 15f
 
     private fun danger(px: Float, py: Float, tx: Float, ty: Float, threats: List<Track>): Float {
         val distance = hypot(tx - px, ty - py)
@@ -126,6 +137,7 @@ class Planner(private val options: Options) {
         const val BODY = 6f
         const val MARGIN = 9f
         const val REACH = BODY + MARGIN
+        const val BIG = 18f
     }
 }
 

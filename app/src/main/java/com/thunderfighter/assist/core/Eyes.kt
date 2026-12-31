@@ -54,7 +54,7 @@ class Formation(private val leftX: Int, private val rightX: Int, private val fla
             if (reach != null && far > reach) continue
             val left = wing(w, h, cx + leftX, cy + flameY)
             val right = wing(w, h, cx + rightX, cy + flameY)
-            // One wingman may be outside the picture.
+            // One wingman may be outside the picture or covered.
             val wings = when {
                 left == null -> (right ?: 0f) * 0.9f
                 right == null -> left * 0.9f
@@ -93,6 +93,8 @@ class Formation(private val leftX: Int, private val rightX: Int, private val fla
     /** 0..1 for a flame with a dark wingman, not the rest of a beam, right above it; null when off screen. */
     private fun wing(w: Int, h: Int, x: Int, y: Int): Float? {
         if (x < 3 || x >= w - 3) return null
+        // The bomb button is drawn over the wingman.
+        if (x < w * 0.20f && y > h * 0.83f && y < h * 0.95f) return null
         val fire = min(1f, count(flame, w, h, x - 3, y - 5, x + 3, y + 5) / FULL_FLAME)
         val above = min(
             1f,
@@ -167,6 +169,7 @@ class Formation(private val leftX: Int, private val rightX: Int, private val fla
 class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: Formation = Formation.DEFAULT) : Eyes {
     private val vision = Vision(Palette(samples, tolerance, ::classify), intArrayOf(1, 1, 1, 3, 2))
     private var missed = LOST
+    private var clean = IntArray(0)
 
     /** Quality of the last fighter match, for diagnosis. */
     val match get() = formation.score
@@ -174,8 +177,17 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
     override fun look(pixels: IntArray, w: Int, h: Int, ignore: Box?, px: Float, py: Float): Sight {
         val at = formation.find(pixels, w, h, px, py, if (missed < LOST) 36f + 14f * missed else null)
         missed = if (at == null) missed + 1 else 0
-        val found = vision.detect(pixels, w, h, ignore)
-        val blobs = found.mapNotNull { sort(it, w, h) }
+        val found = vision.detect(withoutClouds(pixels, w, h), w, h, ignore)
+        val sorted = found.mapNotNull { sort(it, w, h) }
+        val hulls = sorted.filter { it.kind == Kind.ENEMY && it.halfW >= 12f }
+        val blobs = sorted.mapNotNull { b ->
+            when {
+                // Red and shiny details of an enemy move with it and are covered by its own outline.
+                b.kind != Kind.ENEMY && hulls.any { e -> abs(b.x - e.x) < e.halfW - 2f && abs(b.y - e.y) < e.halfH - 4f } -> null
+                b.kind == Kind.BULLET -> withRocket(b, pixels, w, h)
+                else -> b
+            }
+        }
         if (at != null) {
             // Parts of the hull look like crystals.
             val others = blobs.filter { it.kind != Kind.ITEM || hypot(it.x - at.first, it.y - at.second) > 18f }
@@ -186,14 +198,64 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
         return Sight(blobs, own?.x, own?.y)
     }
 
+    /**
+     * Blanks clouds and white flashes, which look like huge grey enemies. Unlike hulls, they have wide
+     * areas without any detail.
+     */
+    private fun withoutClouds(pixels: IntArray, w: Int, h: Int): IntArray {
+        if (clean.size != pixels.size) clean = IntArray(pixels.size)
+        pixels.copyInto(clean)
+        // Smooth spots mark coarse cells; everything white in or next to a marked cell goes.
+        val cols = w / CELL + 3
+        val near = BooleanArray(cols * (h / CELL + 3))
+        for (y in SMOOTH until h - SMOOTH step 2) for (x in SMOOTH until w - SMOOTH step 2) {
+            val i = y * w + x
+            val c = pixels[i]
+            if (!isWhite(c)) continue
+            val g = (c shr 8) and 255
+            if (abs(((pixels[i - SMOOTH] shr 8) and 255) - g) > 9 || abs(((pixels[i + SMOOTH] shr 8) and 255) - g) > 9 ||
+                abs(((pixels[i - SMOOTH * w] shr 8) and 255) - g) > 9 || abs(((pixels[i + SMOOTH * w] shr 8) and 255) - g) > 9
+            ) continue
+            val cell = (y / CELL + 1) * cols + x / CELL + 1
+            for (cy in -1..1) for (cx in -1..1) near[cell + cy * cols + cx] = true
+        }
+        for (y in 0 until h) for (x in 0 until w)
+            if (near[(y / CELL + 1) * cols + x / CELL + 1] && isWhite(pixels[y * w + x])) clean[y * w + x] = 0
+        return clean
+    }
+
+    private fun isWhite(c: Int): Boolean {
+        val r = (c shr 16) and 255
+        val g = (c shr 8) and 255
+        val b = c and 255
+        return minOf(r, g, b) >= 135 && maxOf(r, g, b) - minOf(r, g, b) <= 45
+    }
+
+    /** Falling rockets are black with a flame on top; only the flame has a colour of its own. */
+    private fun withRocket(b: Blob, pixels: IntArray, w: Int, h: Int): Blob {
+        val top = (b.y + b.halfH).toInt() + 2
+        val x = b.x.toInt()
+        if (x < 2 || x >= w - 2 || top + ROCKET >= h) return b
+        var dark = 0
+        for (y in top until top + ROCKET) for (cx in x - 1..x + 1) {
+            val c = pixels[y * w + cx]
+            val high = maxOf((c shr 16) and 255, (c shr 8) and 255, c and 255)
+            val low = minOf((c shr 16) and 255, (c shr 8) and 255, c and 255)
+            if (high < 75 && high - low <= 16) dark++
+        }
+        if (dark < ROCKET * 3 * 8 / 10) return b
+        val half = ROCKET / 2f + 1f
+        return b.copy(y = b.y + half, halfH = b.halfH + half)
+    }
+
     /** Corrects or drops blobs by position and shape. */
     private fun sort(b: Blob, w: Int, h: Int): Blob? {
-        // Score bar at the top, navigation bar at the bottom, bomb button in the corner.
-        if (b.y < h * 0.05f || b.y > h * 0.97f) return null
+        // Score and boss bars at the top, navigation bar at the bottom, bomb button in the corner.
+        if (b.y < h * 0.08f || b.y > h * 0.97f) return null
         if (b.x < w * 0.20f && b.y > h * 0.83f && b.y < h * 0.93f) return null
         return when (b.kind) {
             Kind.BULLET -> if (b.halfW > 7f) b.copy(kind = Kind.ENEMY) else b
-            Kind.ENEMY -> b.takeIf { it.halfW >= 7f && it.halfH >= 6f && it.area >= 40 }
+            Kind.ENEMY -> b.takeIf { it.halfW >= 7f && it.halfH >= 6f && it.area >= 40 && it.area > 0.5f * it.halfW * it.halfH }
             Kind.ITEM -> b.takeIf {
                 it.halfW >= 3f && it.halfH >= 2.5f && it.halfH < it.halfW * 1.7f && it.halfW < it.halfH * 2.5f &&
                     it.halfW < 16f && it.area >= 14
@@ -205,13 +267,19 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
     companion object {
         // Frames without a match before its last position stops mattering.
         private const val LOST = 10
+        private const val SMOOTH = 3
+        private const val CELL = 6
+        private const val ROCKET = 18
 
         fun classify(r: Int, g: Int, b: Int): Kind {
             val high = maxOf(r, g, b)
             val low = minOf(r, g, b)
             return when {
+                // Large enemies are beige and flash salmon red when hit; shots are a purer red or orange.
+                r >= 130 && g in 60..135 && r - g in 45..125 && abs(g - b) <= 24 -> Kind.ENEMY
+                low >= 105 && r >= g && g >= b && high - low in 25..75 && high >= 150 -> Kind.ENEMY
                 r >= 110 && r - g >= 60 && r - b >= 60 && abs(g - b) <= 110 && g <= 170 -> Kind.BULLET
-                b >= 175 && g >= 170 && r in 80..200 && b - r >= 30 && abs(g - b) <= 40 -> Kind.ITEM
+                b >= 200 && g >= 205 && r in 80..200 && b - r >= 30 && abs(g - b) <= 40 -> Kind.ITEM
                 g >= 170 && g - r >= 70 && b >= 80 && g - b >= 20 -> Kind.ITEM
                 low >= 150 && high - low <= 45 -> Kind.ENEMY
                 else -> Kind.BACKGROUND

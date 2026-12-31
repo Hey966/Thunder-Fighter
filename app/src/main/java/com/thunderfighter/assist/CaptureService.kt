@@ -7,10 +7,8 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
-import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
@@ -20,13 +18,13 @@ import android.os.IBinder
 import android.os.Looper
 import android.util.Log
 
-/** Mirrors the screen into small frames. Frames are never sent; only [Recorder] stores them. */
+/** Mirrors the screen. The pictures are never sent; only [Recorder] stores them. */
 class CaptureService : Service() {
     private val thread = HandlerThread("capture").apply { start() }
     private val main = Handler(Looper.getMainLooper())
     private var projection: MediaProjection? = null
     private var display: VirtualDisplay? = null
-    private var reader: ImageReader? = null
+    @Volatile private var mirror: Mirror? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -61,36 +59,30 @@ class CaptureService : Service() {
         val w = Engine.FRAME_WIDTH
         val h = w * size.heightPixels / size.widthPixels
         val pixels = IntArray(w * h)
-        val r = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3)
-        reader = r
-        r.setOnImageAvailableListener({ source ->
-            val image = source.acquireLatestImage() ?: return@setOnImageAvailableListener
-            image.use {
-                val plane = it.planes[0]
-                val buffer = plane.buffer
-                val row = ByteArray(w * 4)
-                for (y in 0 until h) {
-                    buffer.position(y * plane.rowStride)
-                    buffer.get(row, 0, row.size)
-                    for (x in 0 until w) {
-                        val i = x * 4
-                        pixels[y * w + x] = (0xFF shl 24) or ((row[i].toInt() and 255) shl 16) or
-                            ((row[i + 1].toInt() and 255) shl 8) or (row[i + 2].toInt() and 255)
-                    }
-                }
+        val worker = Handler(thread.looper)
+        worker.post {
+            val m = Mirror(size.widthPixels, size.heightPixels, w, h, worker) { frame(pixels, w, h) }
+            mirror = m
+            main.post {
+                if (projection === p) display = p.createVirtualDisplay(
+                    "assist", size.widthPixels, size.heightPixels, size.densityDpi,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, m.surface, null, null,
+                )
             }
-            if (Engine.wantSnapshot) {
-                Engine.wantSnapshot = false
-                Engine.snapshot = Frame(pixels.clone(), w, h)
-            }
-            Engine.onFrame?.invoke(pixels, w, h)
-        }, Handler(thread.looper))
-        display = p.createVirtualDisplay(
-            "assist", w, h, size.densityDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, r.surface, null, null,
-        )
+        }
         Engine.capturing = true
         Log.i("Assist", "capture ${w}x$h on API ${Build.VERSION.SDK_INT}")
+    }
+
+    private fun frame(pixels: IntArray, w: Int, h: Int) {
+        val m = mirror ?: return
+        m.read(pixels)
+        if (Engine.wantSnapshot) {
+            Engine.wantSnapshot = false
+            Engine.snapshot = Frame(pixels.clone(), w, h)
+        }
+        val listener = Engine.onFrame
+        if (listener == null) m.detach() else listener(pixels, w, h, m)
     }
 
     override fun onDestroy() {
@@ -98,7 +90,11 @@ class CaptureService : Service() {
         Engine.onCaptureStopped?.invoke()
         display?.release()
         projection?.stop()
-        reader?.setOnImageAvailableListener(null, null)
+        projection = null
+        Handler(thread.looper).post {
+            mirror?.release()
+            mirror = null
+        }
         thread.quitSafely()
         super.onDestroy()
     }

@@ -3,9 +3,11 @@ package com.thunderfighter.assist
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Rect
+import android.media.MediaCodecList
+import android.media.MediaFormat
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Handler
@@ -19,65 +21,93 @@ import android.view.Surface
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Saves the frames the assistant works with as a video in Movies/ThunderAssist, with its decisions written
- * below the picture. Android allows one mirror per permission, so this cannot be a second screen recording.
+ * Saves the screen exactly as it was, floating panel included, as a video in Movies/ThunderAssist. What the
+ * assistant made of it is written on a strip below the picture. Android allows one mirror per permission,
+ * so [Mirror] provides the picture.
  */
-class Recorder(private val context: Context, private val width: Int, private val height: Int) {
+class Recorder(private val context: Context, width: Int, height: Int) {
     private val thread = HandlerThread("record", android.os.Process.THREAD_PRIORITY_BACKGROUND).apply { start() }
     private val handler = Handler(thread.looper)
-    private val busy = AtomicBoolean(false)
-    private val pixels = IntArray(width * height)
-    private val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-    // Doubled, because video stores colour at half the resolution.
-    private val picture = Rect(0, 0, width * 2, height * 2)
-    private val totalHeight = (height * 2 + STRIP + 15) / 16 * 16
+
+    // Full size if the phone can encode it, otherwise smaller in the same proportions.
+    private val scale = floatArrayOf(1f, 0.75f, 2f / 3f, 0.5f).firstOrNull { supported(size(width, it), total(height, it)) } ?: 0.5f
+    private val videoWidth = size(width, scale)
+    private val pictureHeight = size(height, scale)
+    private val videoHeight = total(height, scale)
+    private val caption = Bitmap.createBitmap(videoWidth, videoHeight - pictureHeight, Bitmap.Config.ARGB_8888)
+    private val canvas = Canvas(caption)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
-        textSize = 17f
+        textSize = videoWidth / 28f
     }
+    private val lock = Any()
     private var recorder: MediaRecorder? = null
     private var surface: Surface? = null
     private var file: ParcelFileDescriptor? = null
     private var uri: Uri? = null
-    private var last = 0L
+    private var startedAt = 0L
+    private var next = 0L
     private var frames = 0
+    private var spent = 0L
+    private var saved = false
 
     init {
-        handler.post { guard { open() } }
+        handler.post {
+            synchronized(lock) {
+                try {
+                    open()
+                } catch (e: Exception) {
+                    Log.e("Assist", "recording failed", e)
+                    close()
+                }
+            }
+        }
     }
 
-    /** Copies the frame and returns at once. Skips it when the last one is still being written. */
-    fun add(frame: IntArray, first: String, second: String) {
-        if (frame.size != pixels.size) return
+    private fun size(length: Int, k: Float) = (length * k).toInt() / 2 * 2
+    private fun total(height: Int, k: Float) = (size(height, k) + (STRIP * k).toInt() + 15) / 16 * 16
+
+    private fun supported(w: Int, h: Int) = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any {
+        it.isEncoder && MediaFormat.MIMETYPE_VIDEO_AVC in it.supportedTypes &&
+            it.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).videoCapabilities?.isSizeSupported(w, h) == true
+    }
+
+    /** Adds what [mirror] shows right now. Called on the capture thread, after the assistant has decided. */
+    fun add(mirror: Mirror, first: String, second: String) = synchronized(lock) {
+        val target = surface
         val now = SystemClock.uptimeMillis()
-        if (now - last < 1000 / 31 || !busy.compareAndSet(false, true)) return
-        last = now
-        frame.copyInto(pixels)
-        val posted = handler.post {
-            guard { draw(first, second) }
-            busy.set(false)
+        if (target == null || now < next) return@synchronized
+        if (now - startedAt > LIMIT_MS) {
+            mirror.detach()
+            close()
+            return@synchronized
         }
-        if (!posted) busy.set(false)
+        canvas.drawColor(Color.BLACK)
+        canvas.drawText(first, 12f, paint.textSize * 1.15f, paint)
+        canvas.drawText(second, 12f, paint.textSize * 2.4f, paint)
+        try {
+            mirror.drawTo(target, videoWidth, videoHeight, pictureHeight, caption)
+            frames++
+            // A busy encoder makes this wait. Record fewer pictures then, rather than slow down the dodging.
+            val cost = SystemClock.uptimeMillis() - now
+            spent += cost
+            next = now + maxOf(30L, cost * 6)
+        } catch (e: RuntimeException) {
+            Log.e("Assist", "recording failed", e)
+            mirror.detach()
+            close()
+        }
     }
 
     /** Finishes the file; [done] is told on the main thread whether it was saved. */
     fun finish(done: (Boolean) -> Unit) {
         handler.post {
-            val saved = close()
+            val saved = synchronized(lock) { close() }
             Handler(Looper.getMainLooper()).post { done(saved) }
             thread.quitSafely()
         }
-    }
-
-    private fun guard(work: () -> Unit) = try {
-        work()
-    } catch (e: Exception) {
-        Log.e("Assist", "recording failed", e)
-        close()
-        Unit
     }
 
     private fun open() {
@@ -100,38 +130,15 @@ class Recorder(private val context: Context, private val width: Int, private val
         r.setVideoSource(MediaRecorder.VideoSource.SURFACE)
         r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
         r.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
-        r.setVideoSize(width * 2, totalHeight)
+        r.setVideoSize(videoWidth, videoHeight)
         r.setVideoFrameRate(30)
-        r.setVideoEncodingBitRate(3_000_000)
+        r.setVideoEncodingBitRate(8_000_000)
         r.setOutputFile(output.fileDescriptor)
         r.prepare()
         surface = r.surface
         r.start()
         startedAt = SystemClock.uptimeMillis()
     }
-
-    private var startedAt = 0L
-
-    private fun draw(first: String, second: String) {
-        val target = surface ?: return
-        if (SystemClock.uptimeMillis() - startedAt > LIMIT_MS) {
-            close()
-            return
-        }
-        bitmap.setPixels(pixels, 0, width, 0, 0, width, height)
-        val canvas = target.lockHardwareCanvas()
-        try {
-            canvas.drawColor(Color.BLACK)
-            canvas.drawBitmap(bitmap, null, picture, null)
-            canvas.drawText(first, 6f, height * 2 + 20f, paint)
-            canvas.drawText(second, 6f, height * 2 + 42f, paint)
-        } finally {
-            target.unlockCanvasAndPost(canvas)
-        }
-        frames++
-    }
-
-    private var saved = false
 
     private fun close(): Boolean {
         val target = uri ?: return saved
@@ -151,12 +158,12 @@ class Recorder(private val context: Context, private val width: Int, private val
         if (saved) context.contentResolver.update(
             target, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null,
         ) else context.contentResolver.delete(target, null, null)
-        Log.i("Assist", "recording saved=$saved frames=$frames")
+        Log.i("Assist", "recording saved=$saved frames=$frames ${videoWidth}x$videoHeight cost=${spent / maxOf(1, frames)}ms")
         return saved
     }
 
     private companion object {
-        const val STRIP = 50
+        const val STRIP = 104
         const val LIMIT_MS = 10 * 60 * 1000L
     }
 }

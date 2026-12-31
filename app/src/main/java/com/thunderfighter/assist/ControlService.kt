@@ -224,7 +224,7 @@ class ControlService : AccessibilityService() {
         away = false
         main.removeCallbacks(calm)
         status.text = "啟動中"
-        val video = if (settings.record) Recorder(this, Engine.FRAME_WIDTH, frameHeight) else null
+        val video = if (settings.record) Recorder(this, size.widthPixels, size.heightPixels) else null
         recorder = video
         val zero = SystemClock.elapsedRealtime()
         toggle.text = "■ 停止"
@@ -234,7 +234,7 @@ class ControlService : AccessibilityService() {
         var lastStatus = 0L
         var frames = 0
         var work = 0L
-        Engine.onFrame = { pixels, w, h ->
+        Engine.onFrame = { pixels, w, h, mirror ->
             val now = SystemClock.elapsedRealtime()
             val began = System.nanoTime()
             val d = brain.onFrame(pixels, w, h, now / 1000.0, finger.travelX, finger.travelY, panelBox)
@@ -242,8 +242,18 @@ class ControlService : AccessibilityService() {
             frames++
             if (d.playerSeen) lastSeen = now
             val lost = now - lastSeen > 1000
+            main.post {
+                if (driver === finger) {
+                    if (lost && away) return@post stop("已離開遊戲，自動停止")
+                    finger.mayTouch = d.playerSeen
+                    // Without a fighter this is probably a menu, so keep the finger off the screen.
+                    if (lost) finger.release() else finger.aim(d.dx, d.dy, d.playerX, d.playerY)
+                    if (finger.stuck) stop("系統沒有執行拖曳，請到無障礙設定把「雷霆輔助器」關閉再開啟")
+                }
+            }
+            // After the decision, so that recording never delays a move.
             video?.add(
-                pixels,
+                mirror,
                 "%.2fs %s 機%.0f,%.0f 移%.0f,%.0f".format(
                     (now - zero) / 1000f, if (d.playerSeen) "見" else if (lost) "丟" else "漏", d.playerX, d.playerY, d.dx, d.dy,
                 ),
@@ -252,14 +262,6 @@ class ControlService : AccessibilityService() {
                     brain.delaySeconds, finger.cycle,
                 ),
             )
-            main.post {
-                if (driver === finger) {
-                    if (lost && away) return@post stop("已離開遊戲，自動停止")
-                    // Without a fighter this is probably a menu, so keep the finger off the screen.
-                    if (lost) finger.release() else finger.aim(d.dx, d.dy, d.playerX, d.playerY)
-                    if (finger.stuck) stop("系統沒有執行拖曳，請到無障礙設定把「雷霆輔助器」關閉再開啟")
-                }
-            }
             if (now - lastStatus > 1000) {
                 val rate = frames * 1000 / (now - lastStatus).coerceAtLeast(1)
                 val cost = work / 1e6 / frames

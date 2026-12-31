@@ -37,6 +37,7 @@ class FingerDriver(
     private var lastSend = 0L
     private var firstAim = 0L
     private var worked = false
+    private var tremble = 1f
 
     /** The service can be connected while no drag ever takes effect; seen on a freshly started emulator. */
     val stuck get() = !worked && firstAim != 0L && SystemClock.uptimeMillis() - firstAim > 3000
@@ -45,6 +46,9 @@ class FingerDriver(
     var cycle = SEGMENT.toFloat()
         private set
 
+    /** Whether a new touch may begin. Off when the fighter is out of sight, as it might press a menu button. */
+    var mayTouch = true
+
     /** Move the fighter by ([dx], [dy]) from where it is expected to be now, ([px], [py]). */
     fun aim(dx: Float, dy: Float, px: Float, py: Float) {
         goalX = travelX + dx
@@ -52,7 +56,7 @@ class FingerDriver(
         playerX = px
         playerY = py
         if (firstAim == 0L) firstAim = SystemClock.uptimeMillis()
-        if (!active) {
+        if (!active || (stroke == null && !busy)) {
             active = true
             next()
         }
@@ -71,6 +75,7 @@ class FingerDriver(
             return
         }
         if (previous == null) {
+            if (!mayTouch) return
             // Keep clear of the skill buttons in the lower corners.
             x = playerX.coerceIn(width * 0.25f, width * 0.75f)
             y = playerY.coerceIn(height * 0.40f, height * 0.85f)
@@ -82,19 +87,23 @@ class FingerDriver(
         val dy = goalY - travelY
         val length = hypot(dx, dy)
         val k = if (length < 0.5f) 0f else min(1f, maxSpeed * cycle / 1000f / length)
-        val nx = x + dx * k
-        val ny = y + dy * k
+        // Android cancels a continued stroke that does not move at all, so tremble by one screen pixel.
+        if (k == 0f) tremble = -tremble
+        val stepX = if (k == 0f) tremble / scale else dx * k
+        val stepY = dy * k
+        val nx = x + stepX
+        val ny = y + stepY
         if (nx < width * 0.03f || nx > width * 0.97f || ny < height * 0.10f || ny > height * 0.95f) {
             // Out of room: lift, then grab again next to the fighter.
             send(previous.continueStroke(at(x, y), 0, 10, false), null, x, y)
             return
         }
         val path = at(x, y)
-        if (k > 0f) path.lineTo(nx * scale, ny * scale)
+        path.lineTo(nx * scale, ny * scale)
         val s = previous.continueStroke(path, 0, SEGMENT, true)
         if (send(s, s, nx, ny)) {
-            travelX += dx * k
-            travelY += dy * k
+            travelX += stepX
+            travelY += stepY
         }
     }
 

@@ -14,6 +14,11 @@ class EyesTest {
         for (cy in y - halfH..y + halfH) for (cx in x - halfW..x + halfW) if (cx in 0 until w && cy in 0 until h) frame[cy * w + cx] = rgb
     }
 
+    private fun hull(x: Int, y: Int, halfW: Int, halfH: Int) {
+        box(x, y, halfW, halfH, 0x303030)
+        for (cx in x - halfW..x + halfW step 4) box(cx, y, 1, halfH, 0xD8D8D8)
+    }
+
     private fun fighter(x: Int, y: Int, lag: Int = 0) {
         box(x, y, 6, 11, 0xC0E8FF)
         for (side in intArrayOf(-37, 37)) {
@@ -57,9 +62,42 @@ class EyesTest {
     }
 
     @Test
+    fun cloudsAreNotEnemies() {
+        for (cy in 300..380) for (cx in 0..150) {
+            val edge = minOf(cy - 300, 380 - cy, 150 - cx, 30)
+            frame[cy * w + cx] = (170 + edge * 2) * 0x010101
+        }
+        assertEquals(emptyList<Blob>(), look().blobs)
+    }
+
+    @Test
+    fun rocketsReachBelowTheirFlame() {
+        box(100, 250, 4, 6, 0xF08020)
+        box(100, 268, 4, 11, 0x181818)
+        val rocket = look().blobs.single()
+        assertEquals(Kind.BULLET, rocket.kind)
+        assertEquals(276f, rocket.y + rocket.halfH, 5f)
+    }
+
+    @Test
+    fun aimsAtAnEnemyFromAfar() {
+        val enemy = Track(Kind.ENEMY, 150f, 280f, 10f, 10f)
+        val to = Planner(Options()).plan(120f, 330f, w, h, listOf(enemy), listOf(enemy), emptyList())
+        assertEquals(true, to[1] > 360f)
+        assertEquals(true, to[0] > 130f)
+    }
+
+    @Test
+    fun keepsAwayFromTheBoss() {
+        val boss = Track(Kind.ENEMY, 120f, 140f, 60f, 50f)
+        val to = Planner(Options()).plan(120f, 250f, w, h, listOf(boss), listOf(boss), emptyList())
+        assertEquals(true, to[1] > 300f)
+    }
+
+    @Test
     fun tellsShotsEnemiesAndItemsApart() {
         box(60, 200, 3, 14, 0xE04020)
-        box(120, 120, 14, 12, 0xD8D8D8)
+        hull(120, 120, 14, 12)
         box(200, 250, 6, 6, 0x90E0F0)
         val kinds = look().blobs.associate { it.kind to it.x }
         assertEquals(setOf(Kind.BULLET, Kind.ENEMY, Kind.ITEM), kinds.keys)

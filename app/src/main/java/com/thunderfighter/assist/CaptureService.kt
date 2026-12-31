@@ -20,7 +20,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.util.Log
 
-/** Mirrors the screen into small frames. Frames stay in memory and are never stored or sent. */
+/** Mirrors the screen into small frames. Frames are never sent; only [Recorder] stores them. */
 class CaptureService : Service() {
     private val thread = HandlerThread("capture").apply { start() }
     private val main = Handler(Looper.getMainLooper())

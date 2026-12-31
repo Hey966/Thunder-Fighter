@@ -44,6 +44,9 @@ class Settings(context: Context) {
     var collect: Boolean
         get() = prefs.getBoolean("collect", true)
         set(v) = prefs.edit().putBoolean("collect", v).apply()
+    var record: Boolean
+        get() = prefs.getBoolean("record", true)
+        set(v) = prefs.edit().putBoolean("record", v).apply()
     var tolerance: Int
         get() = prefs.getInt("tolerance", 45)
         set(v) = prefs.edit().putInt("tolerance", v).apply()

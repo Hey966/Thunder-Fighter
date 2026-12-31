@@ -125,8 +125,13 @@ class FingerDriver(
         return sent
     }
 
+    /** How often a drag was cut off, usually by a real touch. */
+    @Volatile var interruptions = 0
+        private set
+
     /** The user touched the screen: let them play, then take over again. */
     private fun interrupted() {
+        interruptions++
         stroke = null
         lastSend = 0L
         handler.postDelayed({

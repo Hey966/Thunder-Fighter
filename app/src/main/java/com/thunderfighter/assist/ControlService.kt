@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
@@ -35,6 +36,9 @@ class ControlService : AccessibilityService() {
     private var driver: FingerDriver? = null
     private var foreground: String? = null
     private var startedIn: String? = null
+    private var recorder: Recorder? = null
+    @Volatile private var away = false
+    private val calm = Runnable { if (driver == null) status.text = "待命" }
     @Volatile private var panelBox: Box? = null
 
     val panelVisible get() = panel != null
@@ -71,8 +75,15 @@ class ControlService : AccessibilityService() {
         val name = event.packageName?.toString() ?: return
         if (name == packageName || name == "com.android.systemui") return
         foreground = name
-        if (driver != null && name != startedIn) stop("已離開遊戲，自動停止")
+        if (driver == null) return
+        if (startedIn == null) startedIn = name
+        // Game tools and hints also open windows over the game, so only the home screen counts at once.
+        if (name == home()) stop("已離開遊戲，自動停止") else away = name != startedIn
     }
+
+    private fun home() = packageManager.resolveActivity(
+        Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0,
+    )?.activityInfo?.packageName
 
     @SuppressLint("ClickableViewAccessibility")
     fun showPanel() {
@@ -84,12 +95,22 @@ class ControlService : AccessibilityService() {
             textSize = 14f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setPadding(dp(14), dp(13), dp(14), dp(13))
             setOnClickListener { action() }
+            // A plain click is dropped when the finger slides a little, which happens a lot in a fight.
+            setOnTouchListener { v, e ->
+                if (e.action == MotionEvent.ACTION_DOWN) v.alpha = 0.5f
+                if (e.action == MotionEvent.ACTION_UP || e.action == MotionEvent.ACTION_CANCEL) v.alpha = 1f
+                if (e.action == MotionEvent.ACTION_UP) v.performClick()
+                true
+            }
         }
         val handle = button("⠿ 雷霆輔助器") {}
         toggle = button("▶ 開始") { if (driver == null) start() else stop(null) }
-        status = button("待命") {}.apply { textSize = 11f }
+        status = button("待命") {}.apply {
+            textSize = 11f
+            maxWidth = dp(150)
+        }
         val shoot = button("辨識檢查") { snapshot() }
         val close = button("關閉") {
             stop(null)
@@ -112,7 +133,7 @@ class ControlService : AccessibilityService() {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = dp(8)
+            x = dp(28)
             y = dp(90)
         }
         var fromX = 0f
@@ -131,6 +152,8 @@ class ControlService : AccessibilityService() {
             true
         }
         view.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+            // Near the edge, the system would take touches for its back gesture.
+            v.systemGestureExclusionRects = listOf(Rect(0, 0, v.width, v.height))
             val at = IntArray(2)
             v.getLocationOnScreen(at)
             val k = Engine.FRAME_WIDTH.toFloat() / Engine.displaySize(this).widthPixels
@@ -154,10 +177,24 @@ class ControlService : AccessibilityService() {
         panel?.visibility = if (shown) View.VISIBLE else View.INVISIBLE
     }
 
-    private fun say(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+    /** Also shown on the panel, since Android may hide messages of apps without notifications. */
+    private fun say(text: String) {
+        Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+        if (panel == null) return
+        status.text = text
+        main.removeCallbacks(calm)
+        main.postDelayed(calm, 6000)
+    }
+
+    private fun askCapture() {
+        say("需要讀取畫面，請按同意")
+        startActivity(
+            Intent(this, MainActivity::class.java).putExtra("capture", true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+    }
 
     private fun snapshot() {
-        if (!Engine.capturing) return say("請先在 App 按「開始讀取畫面」")
+        if (!Engine.capturing) return askCapture()
         Engine.snapshot = null
         panel?.visibility = View.INVISIBLE
         // Wait until the panel has left the picture.
@@ -173,7 +210,7 @@ class ControlService : AccessibilityService() {
     }
 
     private fun start() {
-        if (!Engine.capturing) return say("請先在 App 按「開始讀取畫面」")
+        if (!Engine.capturing) return askCapture()
         val settings = Settings(this)
         val options = settings.options()
         val size = Engine.displaySize(this)
@@ -184,6 +221,12 @@ class ControlService : AccessibilityService() {
         val brain = Brain(settings.eyes(), options)
         driver = finger
         startedIn = foreground
+        away = false
+        main.removeCallbacks(calm)
+        status.text = "啟動中"
+        val video = if (settings.record) Recorder(this, Engine.FRAME_WIDTH, frameHeight) else null
+        recorder = video
+        val zero = SystemClock.elapsedRealtime()
         toggle.text = "■ 停止"
         extras.forEach { it.visibility = View.GONE }
 
@@ -199,8 +242,19 @@ class ControlService : AccessibilityService() {
             frames++
             if (d.playerSeen) lastSeen = now
             val lost = now - lastSeen > 1000
+            video?.add(
+                pixels,
+                "%.2fs %s 機%.0f,%.0f 移%.0f,%.0f".format(
+                    (now - zero) / 1000f, if (d.playerSeen) "見" else if (lost) "丟" else "漏", d.playerX, d.playerY, d.dx, d.dy,
+                ),
+                "彈%d 敵%d 道%d 手%.0f,%.0f 斷%d 延%.2f 週%.0f".format(
+                    d.bullets, d.enemies, d.items, finger.travelX, finger.travelY, finger.interruptions,
+                    brain.delaySeconds, finger.cycle,
+                ),
+            )
             main.post {
                 if (driver === finger) {
+                    if (lost && away) return@post stop("已離開遊戲，自動停止")
                     // Without a fighter this is probably a menu, so keep the finger off the screen.
                     if (lost) finger.release() else finger.aim(d.dx, d.dy, d.playerX, d.playerY)
                     if (finger.stuck) stop("系統沒有執行拖曳，請到無障礙設定把「雷霆輔助器」關閉再開啟")
@@ -232,5 +286,10 @@ class ControlService : AccessibilityService() {
         status.text = "待命"
         extras.forEach { it.visibility = View.VISIBLE }
         if (reason != null) say(reason)
+        recorder?.finish { saved ->
+            val result = if (saved) "錄影已存到相簿 ThunderAssist" else "錄影沒有存成功"
+            if (driver == null) say(if (reason == null) result else "$reason。$result")
+        }
+        recorder = null
     }
 }

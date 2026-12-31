@@ -17,6 +17,7 @@ import android.provider.Settings as SystemSettings
 class MainActivity : Activity() {
     private lateinit var state: TextView
     private lateinit var capture: Button
+    private var returnToGame = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -65,6 +66,7 @@ class MainActivity : Activity() {
         )
         switch("自動瞄準敵機", settings.attack) { settings.attack = it }
         switch("自動撿道具", settings.collect) { settings.collect = it }
+        switch("執行時同時錄影（存到相簿 ThunderAssist）", settings.record) { settings.record = it }
         text(
             "遊戲的子彈、敵機、道具和戰機已內建辨識，不必先校正。第一次使用請先進入戰鬥，按懸浮窗的「辨識檢查」確認有框對；換了戰機或關卡而認不準時，也在那裡修正。\n\n" +
                 "執行中按懸浮窗的「停止」就會停手；手指碰螢幕則會暫停約 1 秒。\n\n" +
@@ -77,6 +79,21 @@ class MainActivity : Activity() {
                 addView(column)
             },
         )
+        if (savedInstanceState == null) captureIfAsked(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        captureIfAsked(intent)
+    }
+
+    /** The panel asks for this when the screen is no longer being read. */
+    private fun captureIfAsked(from: Intent) {
+        if (!from.getBooleanExtra("capture", false)) return
+        from.removeExtra("capture")
+        if (Engine.capturing) return
+        returnToGame = true
+        askCapture()
     }
 
     override fun onResume() {
@@ -103,8 +120,11 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        val back = returnToGame
+        returnToGame = false
         if (requestCode != 1 || resultCode != RESULT_OK || data == null) return
         startForegroundService(Intent(this, CaptureService::class.java).putExtra("data", data))
         capture.postDelayed({ refresh() }, 500)
+        if (back) moveTaskToBack(true)
     }
 }

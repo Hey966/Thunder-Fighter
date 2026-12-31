@@ -4,9 +4,11 @@ import android.content.Context
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import com.thunderfighter.assist.core.ArenaSim
+import com.thunderfighter.assist.core.ColourEyes
+import com.thunderfighter.assist.core.Eyes
+import com.thunderfighter.assist.core.GameEyes
 import com.thunderfighter.assist.core.Kind
 import com.thunderfighter.assist.core.Options
-import com.thunderfighter.assist.core.Palette
 import com.thunderfighter.assist.core.Sample
 
 /** One captured picture, scaled down to [Engine.FRAME_WIDTH]. */
@@ -55,5 +57,5 @@ class Settings(context: Context) {
             .apply()
 
     fun options() = Options(attack = attack, collect = collect)
-    fun palette() = if (Engine.arenaVisible) ArenaSim.palette else Palette(samples, tolerance)
+    fun eyes(): Eyes = if (Engine.arenaVisible) ColourEyes(ArenaSim.palette) else GameEyes(samples, tolerance)
 }

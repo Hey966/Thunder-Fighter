@@ -12,8 +12,14 @@ enum class Kind(val label: String) {
 
 data class Sample(val kind: Kind, val rgb: Int)
 
-/** Maps every colour to the kind of its nearest sample, or background when none is close enough. */
-class Palette(val samples: List<Sample>, tolerance: Int) {
+/**
+ * Maps every colour to the kind of its nearest sample. Colours without a close sample
+ * fall back to [base], or to background.
+ */
+class Palette(
+    val samples: List<Sample>, tolerance: Int,
+    base: (r: Int, g: Int, b: Int) -> Kind = { _, _, _ -> Kind.BACKGROUND },
+) {
     private val lut = ByteArray(32768)
 
     init {
@@ -23,7 +29,7 @@ class Palette(val samples: List<Sample>, tolerance: Int) {
             val g = ((i shr 5) and 31) * 255 / 31
             val b = (i and 31) * 255 / 31
             var best = limit + 1
-            var kind = Kind.BACKGROUND
+            var kind = base(r, g, b)
             for (s in samples) {
                 val dr = r - ((s.rgb shr 16) and 255)
                 val dg = g - ((s.rgb shr 8) and 255)
@@ -54,7 +60,7 @@ data class Box(val left: Int, val top: Int, val right: Int, val bottom: Int) {
 }
 
 /** Finds connected same-kind regions in a downscaled frame. Not thread safe. */
-class Vision(var palette: Palette) {
+class Vision(private val palette: Palette, private val gaps: IntArray = NO_GAPS) {
     private var labels = ByteArray(0)
     private var stack = IntArray(0)
 
@@ -88,6 +94,7 @@ class Vision(var palette: Palette) {
         var minY = h
         var maxY = 0
         var area = 0
+        val gap = gaps[label.toInt()]
         while (top > 0) {
             val p = stack[--top]
             val x = p % w
@@ -97,8 +104,8 @@ class Vision(var palette: Palette) {
             if (x > maxX) maxX = x
             if (y < minY) minY = y
             if (y > maxY) maxY = y
-            for (ny in maxOf(0, y - 1)..minOf(h - 1, y + 1))
-                for (nx in maxOf(0, x - 1)..minOf(w - 1, x + 1)) {
+            for (ny in maxOf(0, y - gap)..minOf(h - 1, y + gap))
+                for (nx in maxOf(0, x - gap)..minOf(w - 1, x + gap)) {
                     val q = ny * w + nx
                     if (labels[q] == label) {
                         labels[q] = 0
@@ -116,6 +123,9 @@ class Vision(var palette: Palette) {
     private companion object {
         // Indexed by Kind.ordinal, in pixels of the downscaled frame.
         val MIN_AREA = intArrayOf(0, 12, 3, 30, 8)
+
+        // How far apart pixels of one object may be; 1 means touching.
+        val NO_GAPS = intArrayOf(1, 1, 1, 1, 1)
     }
 }
 
@@ -127,6 +137,9 @@ class Track(
     var vy = 0f
     var age = 0
     var misses = 0
+
+    /** First seen on top of our own fighter, so it is a shot, a flash or a caption of ours. */
+    var ours = false
 
     /** Seconds this object has stayed in one place. */
     var still = 0f

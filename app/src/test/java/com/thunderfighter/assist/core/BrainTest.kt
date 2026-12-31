@@ -23,7 +23,7 @@ class BrainTest {
     /** Plays 60 s through rendered frames, with frames reaching the brain [delay] ticks late. */
     private fun play(seed: Int, bot: Boolean, options: Options = Options(), delay: Int = 5): ArenaSim {
         val sim = ArenaSim(w.toFloat(), h.toFloat(), seed)
-        val brain = Brain(ArenaSim.palette, options)
+        val brain = Brain(ColourEyes(ArenaSim.palette), options)
         val dt = 1f / 60
         val pending = ArrayDeque<IntArray>()
         var travelX = 0f
@@ -94,7 +94,7 @@ class BrainTest {
             intArrayOf(110, 390, 130, 410, ArenaSim.PLAYER),
             intArrayOf(116, 100, 124, 390, ArenaSim.PLAYER),
         )
-        val d = Brain(ArenaSim.palette, Options()).onFrame(px, w, h, 0.0, 0f, 0f)
+        val d = Brain(ColourEyes(ArenaSim.palette), Options()).onFrame(px, w, h, 0.0, 0f, 0f)
         assertEquals(120f, d.playerX, 2f)
         assertTrue("y=${d.playerY}", d.playerY in 380f..410f)
     }
@@ -105,7 +105,7 @@ class BrainTest {
             intArrayOf(110, 390, 130, 410, ArenaSim.PLAYER),
             intArrayOf(200, 400, 215, 415, ArenaSim.BULLET),
         )
-        val brain = Brain(ArenaSim.palette, Options())
+        val brain = Brain(ColourEyes(ArenaSim.palette), Options())
         assertEquals(1, brain.onFrame(px, w, h, 0.0, 0f, 0f).bullets)
         var last = 1
         for (i in 1..90) last = brain.onFrame(px, w, h, i / 30.0, 0f, 0f).bullets

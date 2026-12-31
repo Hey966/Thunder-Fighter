@@ -16,12 +16,11 @@ import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
 import com.thunderfighter.assist.core.Blob
+import com.thunderfighter.assist.core.GameEyes
 import com.thunderfighter.assist.core.Kind
-import com.thunderfighter.assist.core.Palette
 import com.thunderfighter.assist.core.Sample
-import com.thunderfighter.assist.core.Vision
 
-/** Teaches the colours of each kind by tapping them on a captured picture. */
+/** Shows what is recognised in a captured picture; tapping it corrects the colours. */
 class CalibrateActivity : Activity() {
     private lateinit var settings: Settings
     private lateinit var picture: PictureView
@@ -113,12 +112,17 @@ class CalibrateActivity : Activity() {
 
     private fun refresh(frame: Frame) {
         val samples = settings.samples
-        picture.blobs = Vision(Palette(samples, settings.tolerance)).detect(frame.pixels, frame.width, frame.height)
+        val sight = GameEyes(samples, settings.tolerance)
+            .look(frame.pixels, frame.width, frame.height, null, frame.width / 2f, frame.height * 0.78f)
+        val x = sight.x
+        val y = sight.y
+        picture.blobs = if (x == null || y == null) sight.blobs
+        else sight.blobs + Blob(Kind.PLAYER, x, y, 14f, 16f, 1)
         picture.invalidate()
         val counts = listOf(Kind.PLAYER, Kind.BULLET, Kind.ENEMY, Kind.ITEM).joinToString("　") { k ->
             "${k.label} ${picture.blobs.count { it.kind == k }}"
         }
-        info.text = "選類別，再點圖上的顏色；誤認的地方選「背景」去點。色差容許 ${settings.tolerance}\n找到：$counts"
+        info.text = "框對了就不用改。漏掉的：選類別再點圖上的顏色；誤認的：選「背景」去點。已修正 ${samples.size} 色，色差容許 ${settings.tolerance}\n找到：$counts"
     }
 
     companion object {

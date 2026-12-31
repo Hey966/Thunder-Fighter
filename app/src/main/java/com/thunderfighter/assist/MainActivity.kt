@@ -66,7 +66,7 @@ class MainActivity : Activity() {
         switch("自動瞄準敵機", settings.attack) { settings.attack = it }
         switch("自動撿道具", settings.collect) { settings.collect = it }
         text(
-            "在真正的遊戲使用前，先進入戰鬥，按懸浮窗的「截圖校正」，點選戰機、子彈、敵機和道具的顏色。\n\n" +
+            "遊戲的子彈、敵機、道具和戰機已內建辨識，不必先校正。第一次使用請先進入戰鬥，按懸浮窗的「辨識檢查」確認有框對；換了戰機或關卡而認不準時，也在那裡修正。\n\n" +
                 "執行中按懸浮窗的「停止」就會停手；手指碰螢幕則會暫停約 1 秒。\n\n" +
                 "注意：官方禁止第三方輔助軟體，曾公告封停帳號 60 天。請勿用於排行榜、活動或對戰。",
             13f,
@@ -88,7 +88,7 @@ class MainActivity : Activity() {
         val control = Engine.control
         state.text = "懸浮控制器：" + (if (control == null) "未開啟" else if (control.panelVisible) "已開啟" else "已關閉") +
             "\n讀取畫面：" + (if (Engine.capturing) "進行中" else "未開始") +
-            "\n已校正顏色：${Settings(this).samples.size} 個"
+            "\n自訂修正顏色：${Settings(this).samples.size} 個"
         capture.text = if (Engine.capturing) "2. 停止讀取畫面" else "2. 開始讀取畫面"
     }
 

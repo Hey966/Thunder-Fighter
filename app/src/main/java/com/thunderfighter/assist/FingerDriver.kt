@@ -35,6 +35,11 @@ class FingerDriver(
     private var active = false
     private var busy = false
     private var lastSend = 0L
+    private var firstAim = 0L
+    private var worked = false
+
+    /** The service can be connected while no drag ever takes effect; seen on a freshly started emulator. */
+    val stuck get() = !worked && firstAim != 0L && SystemClock.uptimeMillis() - firstAim > 3000
 
     /** Measured time from one stroke to the next. Longer than a stroke, because each needs a round trip. */
     var cycle = SEGMENT.toFloat()
@@ -46,6 +51,7 @@ class FingerDriver(
         goalY = travelY + dy
         playerX = px
         playerY = py
+        if (firstAim == 0L) firstAim = SystemClock.uptimeMillis()
         if (!active) {
             active = true
             next()
@@ -105,6 +111,7 @@ class FingerDriver(
         val callback = object : AccessibilityService.GestureResultCallback() {
             override fun onCompleted(d: GestureDescription?) {
                 busy = false
+                worked = true
                 if (active || stroke != null) next()
             }
 

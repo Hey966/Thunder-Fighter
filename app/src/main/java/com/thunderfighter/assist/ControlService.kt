@@ -22,7 +22,6 @@ import android.widget.TextView
 import android.widget.Toast
 import com.thunderfighter.assist.core.Box
 import com.thunderfighter.assist.core.Brain
-import com.thunderfighter.assist.core.Kind
 
 /** Shows the floating controller and drags the fighter while it is switched on. */
 class ControlService : AccessibilityService() {
@@ -91,7 +90,7 @@ class ControlService : AccessibilityService() {
         val handle = button("⠿ 雷霆輔助器") {}
         toggle = button("▶ 開始") { if (driver == null) start() else stop(null) }
         status = button("待命") {}.apply { textSize = 11f }
-        val shoot = button("截圖校正") { snapshot() }
+        val shoot = button("辨識檢查") { snapshot() }
         val close = button("關閉") {
             stop(null)
             hidePanel()
@@ -176,15 +175,13 @@ class ControlService : AccessibilityService() {
     private fun start() {
         if (!Engine.capturing) return say("請先在 App 按「開始讀取畫面」")
         val settings = Settings(this)
-        val palette = settings.palette()
-        if (!palette.has(Kind.PLAYER) || !palette.has(Kind.BULLET)) return say("請先截圖校正「我的戰機」和「敵方子彈」")
         val options = settings.options()
         val size = Engine.displaySize(this)
         val frameHeight = Engine.FRAME_WIDTH * size.heightPixels / size.widthPixels
         val finger = FingerDriver(
             this, size.widthPixels.toFloat() / Engine.FRAME_WIDTH, Engine.FRAME_WIDTH, frameHeight, options.maxSpeed,
         )
-        val brain = Brain(palette, options)
+        val brain = Brain(settings.eyes(), options)
         driver = finger
         startedIn = foreground
         toggle.text = "■ 停止"
@@ -206,6 +203,7 @@ class ControlService : AccessibilityService() {
                 if (driver === finger) {
                     // Without a fighter this is probably a menu, so keep the finger off the screen.
                     if (lost) finger.release() else finger.aim(d.dx, d.dy, d.playerX, d.playerY)
+                    if (finger.stuck) stop("系統沒有執行拖曳，請到無障礙設定把「雷霆輔助器」關閉再開啟")
                 }
             }
             if (now - lastStatus > 1000) {

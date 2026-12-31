@@ -130,12 +130,14 @@ class Planner(private val options: Options) {
 }
 
 /** Frame in, drag out. Knows nothing about Android, so it can be tested against a simulation. */
-class Brain(palette: Palette, private val options: Options) {
-    private val vision = Vision(palette)
+class Brain(private val eyes: Eyes, private val options: Options) {
     private val tracker = Tracker()
     private val planner = Planner(options)
     private val delay = DelayEstimator(options.latency)
     val delaySeconds get() = delay.seconds
+
+    /** Everything being followed, for diagnosis. */
+    val tracks: List<Track> get() = tracker.tracks
     private var start = Double.NaN
     private var lastTime = 0f
     private var playerX = Float.NaN
@@ -165,20 +167,21 @@ class Brain(palette: Palette, private val options: Options) {
         }
         travelAtFix = floatArrayOf(shownX, shownY)
 
-        val blobs = vision.detect(pixels, w, h, ignore)
-        val seen = blobs.filter { it.kind == Kind.PLAYER }
-            .maxByOrNull { it.area - hypot(it.x - playerX, it.y - playerY) }
-        if (seen != null) {
-            playerX = seen.x
-            // Our own beam often shares the fighter's colours and stretches the blob upwards.
-            playerY = seen.y + seen.halfH - min(seen.halfH, w * 0.10f)
+        val sight = eyes.look(pixels, w, h, ignore, playerX, playerY)
+        val seen = sight.x != null && sight.y != null
+        if (sight.x != null && sight.y != null) {
+            playerX = sight.x
+            playerY = sight.y
             delay.observe(now, playerX, playerY)
         } else delay.lost()
-        tracker.update(blobs.filter { it.kind != Kind.PLAYER }, dt)
+        tracker.update(sight.blobs, dt)
+        for (t in tracker.tracks) if (t.age == 0) {
+            t.ours = hypot(t.x - playerX, t.y - playerY) < (if (t.kind == Kind.ENEMY) 40f else 24f)
+        } else if (t.kind == Kind.ENEMY && t.age >= 3 && t.vy < -120f) t.ours = true // Our own missile.
 
         val lead = delay.seconds
         // Buttons and counters share colours with bullets and items, but never move.
-        val ahead = tracker.tracks.filter { it.kind == Kind.ENEMY || it.still < HUD_SECONDS }.map { t ->
+        val ahead = tracker.tracks.filter { !it.ours && (it.kind == Kind.ENEMY || it.still < HUD_SECONDS) }.map { t ->
             Track(t.kind, t.x + t.vx * lead, t.y + t.vy * lead, t.halfW, t.halfH).also {
                 it.vx = t.vx
                 it.vy = t.vy
@@ -186,7 +189,13 @@ class Brain(palette: Palette, private val options: Options) {
             }
         }
         val enemies = ahead.filter { it.kind == Kind.ENEMY }
-        val items = ahead.filter { it.kind == Kind.ITEM }
+        // Crystals fly to the fighter by themselves; what is already on top of it needs no chasing either.
+        val items = ahead.filter {
+            val dx = playerX - it.x
+            val dy = playerY - it.y
+            val gap = hypot(dx, dy)
+            it.kind == Kind.ITEM && it.age >= 2 && gap > 22f && (it.vx * dx + it.vy * dy) / gap < 90f
+        }
         // Fast, straight-up projectiles are our own shots.
         val bullets = ahead.filter {
             it.kind == Kind.BULLET && !(it.age >= 1 && it.vy < -250f && abs(it.vx) < 80f)
@@ -195,7 +204,7 @@ class Brain(palette: Palette, private val options: Options) {
         val nowY = playerY + travelY - shownY
         val target = planner.plan(nowX, nowY, w, h, bullets + enemies, enemies, items)
         return Decision(
-            target[0] - nowX, target[1] - nowY, nowX, nowY, seen != null,
+            target[0] - nowX, target[1] - nowY, nowX, nowY, seen,
             bullets.size, enemies.size, items.size,
         )
     }

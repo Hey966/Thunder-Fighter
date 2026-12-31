@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">雷霆輔助器</string>
+    <string name="service_description">顯示懸浮控制器，並在你按下開始後代替手指拖曳戰機。不會讀取其他 App 的文字內容。</string>
+</resources>

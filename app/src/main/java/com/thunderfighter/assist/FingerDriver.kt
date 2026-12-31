@@ -1,0 +1,134 @@
+package com.thunderfighter.assist
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.graphics.Path
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import kotlin.math.hypot
+import kotlin.math.min
+
+/**
+ * Keeps one simulated finger on the screen and slides it in short linked strokes.
+ * Runs on the main thread; distances are in frame pixels, [scale] converts to the screen.
+ */
+class FingerDriver(
+    private val service: AccessibilityService,
+    private val scale: Float,
+    private val width: Int,
+    private val height: Int,
+    private val maxSpeed: Float,
+) {
+    @Volatile var travelX = 0f
+        private set
+    @Volatile var travelY = 0f
+        private set
+    private val handler = Handler(Looper.getMainLooper())
+    private var goalX = 0f
+    private var goalY = 0f
+    private var playerX = width / 2f
+    private var playerY = height * 0.78f
+    private var stroke: GestureDescription.StrokeDescription? = null
+    private var x = 0f
+    private var y = 0f
+    private var active = false
+    private var busy = false
+    private var lastSend = 0L
+
+    /** Measured time from one stroke to the next. Longer than a stroke, because each needs a round trip. */
+    var cycle = SEGMENT.toFloat()
+        private set
+
+    /** Move the fighter by ([dx], [dy]) from where it is expected to be now, ([px], [py]). */
+    fun aim(dx: Float, dy: Float, px: Float, py: Float) {
+        goalX = travelX + dx
+        goalY = travelY + dy
+        playerX = px
+        playerY = py
+        if (!active) {
+            active = true
+            next()
+        }
+    }
+
+    /** Lifts the finger once the running stroke ends. */
+    fun release() {
+        active = false
+    }
+
+    private fun next() {
+        if (busy) return
+        val previous = stroke
+        if (!active) {
+            if (previous != null) send(previous.continueStroke(at(x, y), 0, 10, false), null, x, y)
+            return
+        }
+        if (previous == null) {
+            // Keep clear of the skill buttons in the lower corners.
+            x = playerX.coerceIn(width * 0.25f, width * 0.75f)
+            y = playerY.coerceIn(height * 0.40f, height * 0.85f)
+            val first = GestureDescription.StrokeDescription(at(x, y), 0, 20, true)
+            send(first, first, x, y)
+            return
+        }
+        val dx = goalX - travelX
+        val dy = goalY - travelY
+        val length = hypot(dx, dy)
+        val k = if (length < 0.5f) 0f else min(1f, maxSpeed * cycle / 1000f / length)
+        val nx = x + dx * k
+        val ny = y + dy * k
+        if (nx < width * 0.03f || nx > width * 0.97f || ny < height * 0.10f || ny > height * 0.95f) {
+            // Out of room: lift, then grab again next to the fighter.
+            send(previous.continueStroke(at(x, y), 0, 10, false), null, x, y)
+            return
+        }
+        val path = at(x, y)
+        if (k > 0f) path.lineTo(nx * scale, ny * scale)
+        val s = previous.continueStroke(path, 0, SEGMENT, true)
+        if (send(s, s, nx, ny)) {
+            travelX += dx * k
+            travelY += dy * k
+        }
+    }
+
+    private fun at(px: Float, py: Float) = Path().apply { moveTo(px * scale, py * scale) }
+
+    private fun send(
+        s: GestureDescription.StrokeDescription, keep: GestureDescription.StrokeDescription?,
+        nx: Float, ny: Float,
+    ): Boolean {
+        busy = true
+        val now = SystemClock.uptimeMillis()
+        if (lastSend != 0L) cycle += ((now - lastSend).toFloat().coerceIn(SEGMENT.toFloat(), 90f) - cycle) * 0.1f
+        lastSend = now
+        val callback = object : AccessibilityService.GestureResultCallback() {
+            override fun onCompleted(d: GestureDescription?) {
+                busy = false
+                if (active || stroke != null) next()
+            }
+
+            override fun onCancelled(d: GestureDescription?) = interrupted()
+        }
+        stroke = keep
+        x = nx
+        y = ny
+        val sent = service.dispatchGesture(GestureDescription.Builder().addStroke(s).build(), callback, null)
+        if (!sent) interrupted()
+        return sent
+    }
+
+    /** The user touched the screen: let them play, then take over again. */
+    private fun interrupted() {
+        stroke = null
+        lastSend = 0L
+        handler.postDelayed({
+            busy = false
+            if (active) next()
+        }, 1000)
+    }
+
+    private companion object {
+        const val SEGMENT = 32L
+    }
+}

@@ -1,0 +1,238 @@
+package com.thunderfighter.assist
+
+import android.accessibilityservice.AccessibilityService
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import com.thunderfighter.assist.core.Box
+import com.thunderfighter.assist.core.Brain
+import com.thunderfighter.assist.core.Kind
+
+/** Shows the floating controller and drags the fighter while it is switched on. */
+class ControlService : AccessibilityService() {
+    private val main = Handler(Looper.getMainLooper())
+    private lateinit var windows: WindowManager
+    private var panel: LinearLayout? = null
+    private lateinit var params: WindowManager.LayoutParams
+    private lateinit var toggle: TextView
+    private lateinit var status: TextView
+    private lateinit var extras: List<View>
+    private var driver: FingerDriver? = null
+    private var foreground: String? = null
+    private var startedIn: String? = null
+    @Volatile private var panelBox: Box? = null
+
+    val panelVisible get() = panel != null
+
+    override fun onServiceConnected() {
+        windows = getSystemService(WindowManager::class.java)
+        Engine.control = this
+        Engine.onCaptureStopped = { main.post { stop("畫面擷取已停止") } }
+        showPanel()
+    }
+
+    override fun onDestroy() {
+        stop(null)
+        hidePanel()
+        Engine.control = null
+        super.onDestroy()
+    }
+
+    override fun onInterrupt() = stop(null)
+
+    /** Volume down is an emergency stop, but only while dragging. */
+    override fun onKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN || driver == null) return false
+        main.post { stop("已用音量鍵停止") }
+        return true
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        stop("畫面方向改變，已停止")
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent) {
+        val name = event.packageName?.toString() ?: return
+        if (name == packageName || name == "com.android.systemui") return
+        foreground = name
+        if (driver != null && name != startedIn) stop("已離開遊戲，自動停止")
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    fun showPanel() {
+        if (panel != null) return
+        val density = resources.displayMetrics.density
+        fun dp(v: Int) = (v * density).toInt()
+        fun button(text: String, action: () -> Unit) = TextView(this).apply {
+            this.text = text
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setOnClickListener { action() }
+        }
+        val handle = button("⠿ 雷霆輔助器") {}
+        toggle = button("▶ 開始") { if (driver == null) start() else stop(null) }
+        status = button("待命") {}.apply { textSize = 11f }
+        val shoot = button("截圖校正") { snapshot() }
+        val close = button("關閉") {
+            stop(null)
+            hidePanel()
+        }
+        extras = listOf(handle, shoot, close)
+        val view = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(0xE0182040.toInt())
+                cornerRadius = 12 * density
+            }
+            for (v in listOf(handle, toggle, shoot, status, close)) addView(v)
+        }
+        params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = dp(8)
+            y = dp(90)
+        }
+        var fromX = 0f
+        var fromY = 0f
+        handle.setOnTouchListener { _, e ->
+            if (e.action == MotionEvent.ACTION_DOWN) {
+                fromX = e.rawX - params.x
+                fromY = e.rawY - params.y
+            } else if (e.action == MotionEvent.ACTION_MOVE) {
+                val size = Engine.displaySize(this)
+                params.x = (e.rawX - fromX).toInt().coerceIn(0, size.widthPixels - view.width)
+                // The simulated finger works in the lower part, so the panel stays above it.
+                params.y = (e.rawY - fromY).toInt().coerceIn(0, size.heightPixels * 3 / 10)
+                windows.updateViewLayout(view, params)
+            }
+            true
+        }
+        view.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+            val at = IntArray(2)
+            v.getLocationOnScreen(at)
+            val k = Engine.FRAME_WIDTH.toFloat() / Engine.displaySize(this).widthPixels
+            panelBox = Box(
+                (at[0] * k).toInt() - 1, (at[1] * k).toInt() - 1,
+                ((at[0] + v.width) * k).toInt() + 2, ((at[1] + v.height) * k).toInt() + 2,
+            )
+        }
+        windows.addView(view, params)
+        panel = view
+    }
+
+    private fun hidePanel() {
+        panel?.let { windows.removeView(it) }
+        panel = null
+        panelBox = null
+    }
+
+    /** Moves the panel out of the way without closing it. */
+    fun setPanelShown(shown: Boolean) {
+        panel?.visibility = if (shown) View.VISIBLE else View.INVISIBLE
+    }
+
+    private fun say(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+
+    private fun snapshot() {
+        if (!Engine.capturing) return say("請先在 App 按「開始讀取畫面」")
+        Engine.snapshot = null
+        panel?.visibility = View.INVISIBLE
+        // Wait until the panel has left the picture.
+        main.postDelayed({ Engine.wantSnapshot = true }, 150)
+        main.postDelayed({
+            if (Engine.snapshot == null) {
+                setPanelShown(true)
+                say("沒有取得畫面，請在畫面有變化時再試")
+            } else startActivity(
+                Intent(this, CalibrateActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }, 500)
+    }
+
+    private fun start() {
+        if (!Engine.capturing) return say("請先在 App 按「開始讀取畫面」")
+        val settings = Settings(this)
+        val palette = settings.palette()
+        if (!palette.has(Kind.PLAYER) || !palette.has(Kind.BULLET)) return say("請先截圖校正「我的戰機」和「敵方子彈」")
+        val options = settings.options()
+        val size = Engine.displaySize(this)
+        val frameHeight = Engine.FRAME_WIDTH * size.heightPixels / size.widthPixels
+        val finger = FingerDriver(
+            this, size.widthPixels.toFloat() / Engine.FRAME_WIDTH, Engine.FRAME_WIDTH, frameHeight, options.maxSpeed,
+        )
+        val brain = Brain(palette, options)
+        driver = finger
+        startedIn = foreground
+        toggle.text = "■ 停止"
+        extras.forEach { it.visibility = View.GONE }
+
+        var lastSeen = SystemClock.elapsedRealtime()
+        var lastStatus = 0L
+        var frames = 0
+        var work = 0L
+        Engine.onFrame = { pixels, w, h ->
+            val now = SystemClock.elapsedRealtime()
+            val began = System.nanoTime()
+            val d = brain.onFrame(pixels, w, h, now / 1000.0, finger.travelX, finger.travelY, panelBox)
+            work += System.nanoTime() - began
+            frames++
+            if (d.playerSeen) lastSeen = now
+            val lost = now - lastSeen > 1000
+            main.post {
+                if (driver === finger) {
+                    // Without a fighter this is probably a menu, so keep the finger off the screen.
+                    if (lost) finger.release() else finger.aim(d.dx, d.dy, d.playerX, d.playerY)
+                }
+            }
+            if (now - lastStatus > 1000) {
+                val rate = frames * 1000 / (now - lastStatus).coerceAtLeast(1)
+                val cost = work / 1e6 / frames
+                if (lastStatus != 0L) Log.i(
+                    "Assist", "fps=$rate ms=%.1f b=${d.bullets} e=${d.enemies} i=${d.items} lost=$lost delay=%.2f cycle=%.0f".format(cost, brain.delaySeconds, finger.cycle),
+                )
+                lastStatus = now
+                frames = 0
+                work = 0
+                main.post {
+                    if (driver === finger) status.text =
+                        if (lost) "找不到戰機" else "彈${d.bullets} 敵${d.enemies} 道${d.items}"
+                }
+            }
+        }
+    }
+
+    fun stop(reason: String?) {
+        val finger = driver ?: return
+        driver = null
+        Engine.onFrame = null
+        finger.release()
+        toggle.text = "▶ 開始"
+        status.text = "待命"
+        extras.forEach { it.visibility = View.VISIBLE }
+        if (reason != null) say(reason)
+    }
+}

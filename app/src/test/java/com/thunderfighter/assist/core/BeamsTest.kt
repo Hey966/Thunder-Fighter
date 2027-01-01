@@ -139,6 +139,45 @@ class BeamsTest {
         assertEquals(185f, found[0].x1, 3f)
     }
 
+    /** Our own shots cover the rest. What goes straight down is as short as they are, and is left alone. */
+    @Test
+    fun seesPartsOfBlueLasers() {
+        line(162, 170, 138, 260, 0x4480F0, 0xA0DAFF, 0xB7EFFF, 0x4A94EA)
+        line(60, 170, 60, 260, 0x4480F0, 0xA0DAFF, 0xB7EFFF, 0x4A94EA)
+        val found = lines()
+        assertEquals(listOf(Line.BLUE), found.map { it.line })
+        assertEquals(138f, found[0].x1, 3f)
+    }
+
+    /** It comes down along itself, is partly hidden, and ends where the fighter is. */
+    @Test
+    fun avoidsALaserItSawOnlyForAMoment() {
+        for (start in listOf(85f, 98f, 110f)) {
+            var x = start
+            var y = 390f
+            var tx = 0f
+            var ty = 0f
+            var beams = emptyList<Beam>()
+            val brain = Brain(object : Eyes {
+                override fun look(pixels: IntArray, w: Int, h: Int, ignore: Box?, px: Float, py: Float) =
+                    Sight(listOf(Blob(Kind.ENEMY, 110f, 120f, 45f, 40f, 5000)), x, y, beams = beams)
+            }, Options())
+            fun at(y: Float) = 162f - (y - 164f) * 0.27f
+            for (tick in 0 until 50) {
+                val t = tick / 30f
+                val tip = 250f + (t - 0.3f) * 230f
+                beams = if (t !in 0.3f..0.55f) emptyList() else listOf(Beam(Line.BLUE, at(tip - 90f), tip - 90f, at(tip), tip))
+                val d = brain.onFrame(IntArray(0), w, h, t.toDouble(), tx, ty)
+                val k = min(1f, 14f / max(0.01f, hypot(d.dx, d.dy)))
+                x += d.dx * k
+                y += d.dy * k
+                tx += d.dx * k
+                ty += d.dy * k
+                if (y in tip - 118f..tip) assertTrue("from $start ${abs(at(y) - x)} away", abs(at(y) - x) > 12f)
+            }
+        }
+    }
+
     /** Otherwise the fighter would avoid the line before it matters, or try to fetch the laser. */
     @Test
     fun linesAreNeitherShotsNorPickups() {

@@ -126,7 +126,7 @@ class BeamFinder {
             for (cy in y + 30 until y + 90 step 2) if (isCyan(pixels[cy * w + x]) || pixels[cy * w + x] and 0xFFFF >= 0xE6F0) below++
             if (below > 10) continue
             var ring = 0
-            for (k in DIRECTIONS.indices step 2) if ((9..14).any { far ->
+            for (k in DIRECTIONS.indices step 2) if ((9..24).any { far ->
                     val cx = x + DIRECTIONS[k] * far
                     cx in 0 until w && isMist(pixels[(y + DIRECTIONS[k + 1] * far) * w + cx])
                 }) ring++
@@ -162,7 +162,7 @@ class BeamFinder {
             // Goes on from the longest line that ended just above.
             var from = i
             var n = 1
-            for (back in 1..3) {
+            for (back in 1..5) {
                 if (y - back < top) break
                 for (dx in -back..back) {
                     val j = i - back * w + dx
@@ -176,7 +176,7 @@ class BeamFinder {
             start[i] = from
             count[i] = n
         }
-        val long = h * LONG / 100
+        val long = h * SHORT / 100
         var found = 0
         for (y in end - 1 downTo top + long) for (x in 6 until w - 6) {
             val i = y * w + x
@@ -190,14 +190,17 @@ class BeamFinder {
                 if ((cx - 1..cx + 1).any { it in 0 until w && start[cy * w + it] >= 0 }) on++
             }
             if (on * 100 < (y - y0 + 1) * 88) continue
+            // Often only a part of a laser can be seen, but our own shots that look as long fly nearly straight up.
+            if (y - y0 < h * LONG / 100 && abs(beam.x1 - beam.x0) < (y - y0) * 0.08f) continue
             out += beam
             if (++found >= MOST) return
         }
     }
 
     private companion object {
-        /** Shortest laser, in percent of the height of the picture. */
+        /** Length of a laser and the least of it that must be seen, in percent of the height of the picture. */
         const val LONG = 20
+        const val SHORT = 15
         const val MOST = 16
         val DIRECTIONS = intArrayOf(1, 0, 1, 1, 0, 1, -1, 1, -1, 0, -1, -1, 0, -1, 1, -1)
     }
@@ -209,6 +212,10 @@ class Hazards {
         var seen = since
         var times = 1
         var hostile = false
+        var falls = 0
+
+        /** The most of a [Line.BLUE] that was seen at once; less of it says little about where it is going. */
+        var whole = beam
         var swollen = if (beam.swollen) 1 else 0
     }
 
@@ -231,9 +238,16 @@ class Hazards {
                 continue
             }
             // Our own shots fly up; lasers come down, or are below us already.
-            if (b.line == Line.BLUE && (b.y1 > playerY + 15f || b.y1 - k.beam.y1 > 3f && b.y0 >= k.beam.y0 - 3f)) k.hostile = true
+            if (b.line == Line.BLUE) {
+                if (b.y1 - k.beam.y1 > 3f && b.y0 >= k.beam.y0 - 3f) k.falls++
+                if (b.y1 - b.y0 >= h * 0.2f && (b.y1 > playerY + 15f || k.falls > 0) || k.falls >= 2) k.hostile = true
+            }
             // Measured from where it began: what drifts away is a falling pickup.
-            if (b.line != Line.ORB && b.line != Line.GLOW) k.beam = b
+            if (b.line == Line.BLUE) {
+                if (b.y1 - b.y0 >= (k.whole.y1 - k.whole.y0) * 0.95f) k.whole = b
+                // It moves along itself.
+                k.beam = Beam(b.line, k.whole.at(b.y0), b.y0, k.whole.at(b.y1), b.y1)
+            } else if (b.line != Line.ORB && b.line != Line.GLOW) k.beam = b
             k.seen = now
             k.times++
             if (b.swollen) k.swollen++
@@ -246,10 +260,11 @@ class Hazards {
             if (!sure(k)) continue
             size++
             if (b.line == Line.BLUE) {
-                // It moves along itself, so everything further down is next.
-                var y = b.y0 + PIECE / 2
+                // Everything further down is next. It takes a whole life too.
+                val moved = (now - k.seen) * SPEED
+                var y = b.y0 + moved + PIECE / 2
                 while (y < h) {
-                    out += piece(b.at(y), y, 2.5f, PIECE / 2, 1f)
+                    out += piece(b.at(y), y, 3f, PIECE / 2, DEADLY).also { it.from = max(0f, (y - b.y1 - moved) / SPEED - EARLIER) }
                     y += PIECE
                 }
             } else {
@@ -284,7 +299,7 @@ class Hazards {
         Line.ORB -> k.times >= 6 && k.seen - k.since >= 0.3f
         // Sparks of our own shots look similar, but only bosses have two side by side that swell.
         Line.GLOW -> k.times >= 4 && k.seen - k.since >= 0.15f && known.any {
-            it.beam.line == Line.GLOW && it.times >= 4 && it.swollen + k.swollen >= 2 && abs(it.beam.y0 - k.beam.y0) < 6f && abs(it.beam.x0 - k.beam.x0) in 80f..130f
+            it.beam.line == Line.GLOW && it.times >= 4 && it.swollen + k.swollen >= 2 && abs(it.beam.y0 - k.beam.y0) < 6f && abs(it.beam.x0 - k.beam.x0) in 90f..115f
         }
         Line.BLUE -> k.hostile
     }
@@ -308,7 +323,8 @@ class Hazards {
         // It goes out where the laser begins, which lasts for about half a second.
         Line.GLOW -> 0.8f
         Line.GREEN, Line.CYAN -> 0.2f
-        Line.BLUE -> 0.2f
+        // Parts of it get lost among our own shots.
+        Line.BLUE -> 0.5f
     }
 
     private companion object {
@@ -316,5 +332,9 @@ class Hazards {
         const val EARLY = 0.15f
         const val DEADLY = 3f
         const val WIDE = 8f
+
+        /** How fast slanted lasers come down, in pixels per second, and by how much they may be early. */
+        const val SPEED = 230f
+        const val EARLIER = 0.25f
     }
 }

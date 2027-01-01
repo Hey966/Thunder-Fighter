@@ -235,6 +235,10 @@ class Formation(private val leftX: Int, private val rightX: Int, private val fla
 class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: Formation = Formation.DEFAULT) : Eyes {
     private val vision = Vision(Palette(samples, tolerance, ::classify), intArrayOf(1, 1, 1, 3, 2))
     private val lines = BeamFinder()
+    private val dart = Dart()
+
+    /** Above zero while the fighter looks like a [Dart]; changes slowly, as one is flown for a whole stage. */
+    private var teal = 0f
     private var missed = LOST
     private var clean = IntArray(0)
     private var clear = IntArray(0)
@@ -243,7 +247,7 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
     private var scores = ByteArray(0)
 
     /** Quality of the last fighter match, for diagnosis. */
-    val match get() = formation.score
+    val match get() = if (teal > 0f) dart.score else formation.score
 
     override fun look(pixels: IntArray, w: Int, h: Int, ignore: Box?, px: Float, py: Float): Sight {
         val raw = pixels
@@ -255,12 +259,14 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
     private fun look(
         pixels: IntArray, raw: IntArray, w: Int, h: Int, ignore: Box?, px: Float, py: Float, talk: Boolean, beams: List<Beam>,
     ): Sight {
-        val at = formation.find(pixels, w, h, px, py, if (missed < LOST) 26f + 5f * missed else null)
+        val at = fighter(pixels, raw, w, h, px, py, if (missed < LOST) 26f + 5f * missed else null)
         // Found somewhere else, keep looking everywhere until that place is trusted.
         missed = if (at == null) missed + 1 else if (hypot(at.first - px, at.second - py) < 30f) 0 else max(missed, LOST)
         val found = vision.detect(withoutClouds(pixels, w, h, pixels !== raw), w, h, ignore)
         val orbs = orbs(raw, w, h)
-        val gifts = gifts(raw, w, h).filter { g -> orbs.none { hypot(it.x - g.x, it.y - g.y) < 30f } }
+        val gifts = gifts(raw, w, h).filter { g ->
+            orbs.none { hypot(it.x - g.x, it.y - g.y) < 30f } && !inBeam(raw, w, h, g.x.toInt(), g.y.toInt())
+        }
         val sorted = joined(found.mapNotNull { sort(it, w, h) }, h)
             .filter { b -> b.kind == Kind.ENEMY && b.halfW > 14f || gifts.none { hypot(it.x - b.x, it.y - b.y) < 12f } } + gifts
         val hulls = sorted.filter { it.kind == Kind.ENEMY && it.halfW >= 12f }
@@ -270,6 +276,7 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
                 b.kind != Kind.ENEMY && hulls.any { e -> abs(b.x - e.x) < e.halfW - 2f && abs(b.y - e.y) < e.halfH - 4f } -> null
                 // Their bright middle looks like a pickup.
                 b.halfW <= ORB && orbs.any { hypot(it.x - b.x, it.y - b.y) < ORB + 8f } -> null
+                b.kind == Kind.ITEM && b !in gifts && inStream(b, raw, w, h) -> null
                 b.kind == Kind.BULLET -> withRocket(b, pixels, w, h)
                 else -> b
             }
@@ -282,6 +289,16 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
         // Fighters without such wingmen can still be found by colours the user has picked.
         val own = found.filter { it.kind == Kind.PLAYER }.maxByOrNull { it.area - hypot(it.x - px, it.y - py) }
         return Sight(blobs, own?.x, own?.y, talk, beams)
+    }
+
+    /** Both kinds of fighter are tried all the time, as a look that fits one sometimes also fits the other. */
+    private fun fighter(pixels: IntArray, raw: IntArray, w: Int, h: Int, px: Float, py: Float, reach: Float?): Pair<Int, Int>? {
+        val wings = formation.find(pixels, w, h, px, py, reach)
+        // While it is not in use, it must not depend on where the other one believes the fighter to be.
+        val nose = dart.find(raw, w, h, px, py, if (teal > 0f && reach != null) reach * 1.5f else null)
+        if (dart.score >= 80f) teal = min(SURE, teal + 1f)
+        else if (formation.score >= 60f && dart.score < 72f) teal = max(-SURE, teal - 0.3f)
+        return if (teal > 0f) nose else wings
     }
 
     /**
@@ -333,9 +350,42 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
                     sy += cy
                 }
             }
-            out += Blob(Kind.BULLET, sx.toFloat() / n, sy.toFloat() / n, ORB, ORB, 1400)
+            if (!inBeam(pixels, w, h, sx / n, sy / n)) out += Blob(Kind.BULLET, sx.toFloat() / n, sy.toFloat() / n, ORB, ORB, 1400)
         }
         return out
+    }
+
+    /** Whether it is cyan above and below the ball too, as in the wide beam of our own transformed fighter. */
+    private fun inBeam(pixels: IntArray, w: Int, h: Int, x: Int, y: Int): Boolean {
+        var n = 0
+        var all = 0
+        for (side in -1..1 step 2) for (d in 26..40 step 2) for (dx in -4..4 step 4) {
+            val cx = x + dx
+            val cy = y + side * d
+            if (cx !in 0 until w || cy !in 0 until h) continue
+            all++
+            if (isCyan(pixels[cy * w + cx])) n++
+        }
+        return n * 3 >= all && n > 0
+    }
+
+    /** Whether the cyan goes on above or below something that looks like a crystal: then it is part of that beam. */
+    private fun inStream(b: Blob, pixels: IntArray, w: Int, h: Int): Boolean = (-1..1 step 2).any { side ->
+        var n = 0
+        var all = 0
+        for (d in 5..13 step 2) for (dx in -2..2 step 2) {
+            val x = b.x.toInt() + dx
+            val y = (b.y + side * (b.halfH + d)).toInt()
+            if (x !in 0 until w || y !in 0 until h) continue
+            all++
+            if (isCyan(pixels[y * w + x])) n++
+        }
+        all > 0 && n * 10 >= all * 7
+    }
+
+    private fun isCyan(c: Int): Boolean {
+        val b = c and 255
+        return b >= 140 && ((c shr 8) and 255) >= 115 && b - ((c shr 16) and 255) >= 60
     }
 
     /** In how many of 8 directions it is cyan at this distance, outside the picture included. */
@@ -352,7 +402,7 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
             val r = (c shr 16) and 255
             val g = (c shr 8) and 255
             val b = c and 255
-            if (if (bright) g >= 185 && b >= 215 && r <= 170 else b >= 140 && g >= 115 && b - r >= 60) n++
+            if (if (bright) g >= 185 && b >= 215 && r <= 170 else isCyan(c)) n++
         }
         return n
     }
@@ -540,6 +590,7 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
         // Frames without a match before its last position stops mattering.
         private const val LOST = 10
         private const val SMOOTH = 3
+        private const val SURE = 6f
 
         /** Largest size of an enemy. */
         private const val HULL = 170f
@@ -567,7 +618,8 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
                 r >= 110 && r - g >= 60 && r - b >= 60 && abs(g - b) <= 110 && g <= 170 -> Kind.BULLET
                 b >= 200 && g >= 205 && r in 80..200 && b - r >= 30 && abs(g - b) <= 40 -> Kind.ITEM
                 g >= 170 && g - r >= 70 && b >= 80 && g - b >= 20 -> Kind.ITEM
-                low >= 150 && high - low <= 45 -> Kind.ENEMY
+                // Pipes and bolts of the fortress below are as bright, but lilac.
+                low >= 150 && high - low <= 45 && !(b - g >= 8 && r > g) -> Kind.ENEMY
                 else -> Kind.BACKGROUND
             }
         }

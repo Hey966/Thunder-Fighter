@@ -87,9 +87,11 @@ class Planner(private val options: Options) {
             goalY = py
         }
 
+        val boss = enemies.any { it.halfW >= HUGE }
+
         // Only threats whose path comes near the positions considered below can matter.
         val far = max(RADII.last(), hypot(goalX - px, goalY - py)) + REACH + ROOMY + MISSILE
-        val near = threats.filter { b ->
+        val near = steady(threats).filter { b ->
             val reachX = far + b.halfW
             val reachY = far + b.halfH
             val dx = b.x - px
@@ -131,6 +133,8 @@ class Planner(private val options: Options) {
             var cost = pull * hypot(x - goalX, y - goalY) + 0.05f * hypot(x - px, y - py)
             for (e in above) if (abs(e.x - x) < e.halfW + side(e)) cost += 0.5f * max(0f, e.y + e.halfH + room(e) - y)
             if (x < w * CORNER_X && y > h * CORNER_Y) cost += 15f
+            // Bosses fire walls of shots that push us against the edge, where there is no way out.
+            if (boss) cost += 2f * max(0f, w * EDGE - min(x, w - x))
             // Changing our mind halfway is what leads into shots, so another way out has to be clearly better.
             if (!lastX.isNaN() && hypot(x - lastX, y - lastY) > 5f) cost += 8f + 0.3f * lastCost
             if (cost < bestCost) cost += danger(px, py, x, y, near, 0f)
@@ -177,6 +181,15 @@ class Planner(private val options: Options) {
             return px
         }
         return aimX
+    }
+
+    /** Enemies flash and fall into pieces, which looks like sudden speed; taken seriously, it sends us into real shots. */
+    private fun steady(threats: List<Track>) = threats.filter { it.kind != Kind.ENEMY || it.age >= STEADY }.map { e ->
+        if (e.kind != Kind.ENEMY) e else Track(e.kind, e.x, e.y, e.halfW, e.halfH).also {
+            val top = if (e.halfW >= BIG) 80f else 200f
+            it.vx = e.vx.coerceIn(-top, top)
+            it.vy = e.vy.coerceIn(-top, top)
+        }
     }
 
     /** Missiles of bosses hurt most, and already did when they seemed to pass just beside us. */
@@ -238,6 +251,8 @@ class Planner(private val options: Options) {
         const val BIG = 18f
         const val CORNER_X = 0.25f
         const val CORNER_Y = 0.70f
+        const val EDGE = 0.33f
+        const val HUGE = 30f
         const val MISSILE = 6f
 
         /** Share of the top speed to count on; hoping for more would send us across the path of shots. */

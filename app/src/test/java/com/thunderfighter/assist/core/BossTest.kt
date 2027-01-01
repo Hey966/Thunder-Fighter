@@ -16,7 +16,7 @@ class BossTest {
     private class Shot(var x: Float, var y: Float, val vx: Float, val vy: Float, val halfW: Float, val halfH: Float)
     private class View(val blobs: List<Blob>, val x: Float, val y: Float)
 
-    private enum class Fire { STARS, SPIRAL, RINGS, RAIN }
+    private enum class Fire { STARS, SPIRAL, RINGS, RAIN, STREAMS, MISSILES }
 
     private val w = 240
     private val h = 544
@@ -94,6 +94,26 @@ class BossTest {
                 Fire.RAIN -> if (t > next[0]) {
                     next[0] = t + 0.08f
                     shoot(random.nextFloat() * w, 60f, down, 170f + random.nextFloat() * 60f, 3f, 9f)
+                }
+                // Two walls that sway with the boss, and more of them to the sides.
+                Fire.STREAMS -> if (t > next[0]) {
+                    next[0] = t + 0.1f
+                    val sway = 0.14f * sin(t * 1.3f + seed)
+                    if (t % 6 < 4.5f) for (s in intArrayOf(-1, 1)) {
+                        shoot(bossX + s * 32, bossY + 40, down + sway, 210f, 4f, 10f)
+                        shoot(bossX + s * 32, bossY + 40, down + sway - s * 0.9f, 210f, 7f, 7f)
+                    }
+                }
+                // Twin shots straight down on both sides, and a large missile aimed at us.
+                Fire.MISSILES -> {
+                    if (t > next[0]) {
+                        next[0] = t + 0.3f
+                        for (s in intArrayOf(-1, 1)) for (i in 0..1) shoot(bossX + s * 30 + i * 12, bossY + 40, down - s * 0.1f, 190f, 3f, 9f)
+                    }
+                    if (t > next[1]) {
+                        next[1] = t + 0.9f
+                        shoot(bossX, bossY + 40, atan2(py - bossY - 40, px - bossX), 290f, 6f, 14f)
+                    }
                 }
             }
             for (s in shots) {

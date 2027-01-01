@@ -151,6 +151,17 @@ class EyesTest {
         assertEquals(1, look().blobs.count { it.kind == Kind.BULLET })
     }
 
+    /** Such a boss is one enemy to aim at, while fire as red as it is none. */
+    @Test
+    fun aRedBossIsOneEnemy() {
+        for (i in 0..4) box(80 + i * 20, 110 + i % 2 * 10, 9, 30, 0xB01818)
+        val ship = look().blobs.single { it.kind == Kind.ENEMY }
+        assertEquals(120f, ship.x, 8f)
+        assertEquals(50f, ship.halfW, 9f)
+        for (x in 76..164 step 6) for (y in 80..150 step 6) box(x, y, 1, 1, 0xFFC060)
+        assertEquals(0, look().blobs.count { it.kind == Kind.ENEMY && it.halfW > 40f && it.halfH > 25f && it.area > 4000 })
+    }
+
     private fun dialogue(top: Int, halfW: Int = 117) {
         for (y in top..top + 52) {
             val c = if (y < top + 6) 0x144A83 else if (y < top + 44) 0x0D264C else 0x083A70

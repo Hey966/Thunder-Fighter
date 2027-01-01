@@ -10,8 +10,8 @@ import kotlin.math.min
  */
 enum class Line { WARNING, ORB, GLOW, GREEN, CYAN, BLUE }
 
-/** A line from its upper to its lower end. */
-class Beam(val line: Line, val x0: Float, val y0: Float, val x1: Float, val y1: Float) {
+/** A line from its upper to its lower end; [swollen] if the glow above it is at its largest. */
+class Beam(val line: Line, val x0: Float, val y0: Float, val x1: Float, val y1: Float, val swollen: Boolean = false) {
     fun at(y: Float) = if (y1 - y0 < 1f) x0 else x0 + (x1 - x0) * (y - y0) / (y1 - y0)
 }
 
@@ -94,20 +94,43 @@ class BeamFinder {
         return b >= 190 && g >= 140 && b - r >= 50 && b >= g - 10
     }
 
-    /** A white spot inside a cyan glow, where a cyan laser is being charged. */
+    private fun isTeal(c: Int): Boolean {
+        val r = (c shr 16) and 255
+        val g = (c shr 8) and 255
+        val b = c and 255
+        return b >= 90 && b - r >= 30 && g - r >= 25 && b >= g - 5
+    }
+
+    /** The same, but neither as bright as our wide beam nor as blue as engines. */
+    private fun isMist(c: Int) = isTeal(c) && c and 255 <= 220 && (c and 255) - ((c shr 8) and 255) <= 50
+
+    /** A white spot where a cyan laser is being charged in a cyan glow, which swells and shrinks. */
     private fun glow(pixels: IntArray, w: Int, h: Int, out: ArrayList<Beam>) {
-        for (y in h * 20 / 100 until h * 50 / 100) for (x in 12 until w - 12) {
+        for (y in h * 24 / 100 until h * 50 / 100) for (x in 12 until w - 12) {
             val c = pixels[y * w + x]
-            if (minOf((c shr 16) and 255, (c shr 8) and 255) < 225 || (c and 255) < 240) continue
+            if ((c shr 16) and 255 < 220 || (c shr 8) and 255 < 235 || c and 255 < 240) continue
             if (out.any { it.line == Line.GLOW && abs(it.x0 - x) < 14f && abs(it.y0 - y) < 14f }) continue
             var near = 0
             for (k in DIRECTIONS.indices step 2) {
-                for (far in 4..7) if (isCyan(pixels[(y + DIRECTIONS[k + 1] * far) * w + x + DIRECTIONS[k] * far])) {
-                    near++
-                    break
+                for (far in 4..20) {
+                    val cx = x + DIRECTIONS[k] * far
+                    if (cx in 0 until w && isTeal(pixels[(y + DIRECTIONS[k + 1] * far) * w + cx])) {
+                        near++
+                        break
+                    }
                 }
             }
-            if (near >= 7) out += Beam(Line.GLOW, x + 0.5f, y.toFloat(), x + 0.5f, h.toFloat())
+            if (near < 6) continue
+            // Our own wide beam has such spots too, but goes on below them.
+            var below = 0
+            for (cy in y + 30 until y + 90 step 2) if (isCyan(pixels[cy * w + x]) || pixels[cy * w + x] and 0xFFFF >= 0xE6F0) below++
+            if (below > 10) continue
+            var ring = 0
+            for (k in DIRECTIONS.indices step 2) if ((9..14).any { far ->
+                    val cx = x + DIRECTIONS[k] * far
+                    cx in 0 until w && isMist(pixels[(y + DIRECTIONS[k + 1] * far) * w + cx])
+                }) ring++
+            out += Beam(Line.GLOW, x + 0.5f, y.toFloat(), x + 0.5f, h.toFloat(), ring >= 7)
         }
     }
 
@@ -186,9 +209,13 @@ class Hazards {
         var seen = since
         var times = 1
         var hostile = false
+        var swollen = if (beam.swollen) 1 else 0
     }
 
     private val known = ArrayList<Known>()
+
+    /** Those being avoided, for diagnosis. */
+    internal val avoided get() = known.filter { sure(it) }.map { it.beam }
 
     /** How many lines are being avoided. */
     var size = 0
@@ -197,7 +224,7 @@ class Hazards {
     fun update(now: Float, beams: List<Beam>, playerY: Float, h: Int, enemies: List<Track>): List<Track> {
         for (b in beams) {
             // Only bosses charge lasers.
-            if ((b.line == Line.ORB || b.line == Line.GLOW) && enemies.none { it.halfW >= 18f && abs(it.x - b.x0) < it.halfW && abs(it.y - b.y0) < it.halfH + 25f }) continue
+            if (b.line == Line.ORB && enemies.none { it.halfW >= 18f && abs(it.x - b.x0) < it.halfW && abs(it.y - b.y0) < it.halfH + 25f }) continue
             val k = known.firstOrNull { same(it.beam, b) }
             if (k == null) {
                 known += Known(b, now)
@@ -209,6 +236,7 @@ class Hazards {
             if (b.line != Line.ORB && b.line != Line.GLOW) k.beam = b
             k.seen = now
             k.times++
+            if (b.swollen) k.swollen++
         }
         known.removeAll { now - it.seen > hold(it.beam.line) }
         val out = ArrayList<Track>()
@@ -228,7 +256,14 @@ class Hazards {
                 // Until the missile or laser is due, the line may still be crossed.
                 val due = if (b.line == Line.WARNING) 1.4f else 0.8f
                 val heat = if (b.line == Line.GREEN || b.line == Line.CYAN || now - k.since >= due) 1f else EARLY
-                out += piece(b.x0, (b.y0 + h) / 2, 5f, (h - b.y0) / 2, heat)
+                val y = (b.y0 + h) / 2
+                val halfH = (h - b.y0) / 2
+                out += when (b.line) {
+                    // Wide, and takes a whole life at once; but until then there is time to choose a way out.
+                    Line.GLOW -> piece(b.x0, y, WIDE, halfH, DEADLY).also { it.from = max(0f, due - (now - k.since)) }
+                    Line.CYAN -> piece(b.x0, y, WIDE, halfH, heat)
+                    else -> piece(b.x0, y, 5f, halfH, heat)
+                }
             }
         }
         return out
@@ -246,7 +281,11 @@ class Hazards {
     private fun sure(k: Known) = when (k.beam.line) {
         Line.WARNING, Line.GREEN, Line.CYAN -> k.times >= 2
         // Pickups and sparks are green too, but never stay in one place.
-        Line.ORB, Line.GLOW -> k.times >= 6 && k.seen - k.since >= 0.3f
+        Line.ORB -> k.times >= 6 && k.seen - k.since >= 0.3f
+        // Sparks of our own shots look similar, but only bosses have two side by side that swell.
+        Line.GLOW -> k.times >= 4 && k.seen - k.since >= 0.15f && known.any {
+            it.beam.line == Line.GLOW && it.times >= 4 && it.swollen + k.swollen >= 2 && abs(it.beam.y0 - k.beam.y0) < 6f && abs(it.beam.x0 - k.beam.x0) in 80f..130f
+        }
         Line.BLUE -> k.hostile
     }
 
@@ -265,7 +304,9 @@ class Hazards {
     /** How long a line counts after it was last seen: the missile comes after its warning has gone. */
     private fun hold(line: Line) = when (line) {
         Line.WARNING -> 1.0f
-        Line.ORB, Line.GLOW -> 0.6f
+        Line.ORB -> 0.6f
+        // It goes out where the laser begins, which lasts for about half a second.
+        Line.GLOW -> 0.8f
         Line.GREEN, Line.CYAN -> 0.2f
         Line.BLUE -> 0.2f
     }
@@ -273,5 +314,7 @@ class Hazards {
     private companion object {
         const val PIECE = 16f
         const val EARLY = 0.15f
+        const val DEADLY = 3f
+        const val WIDE = 8f
     }
 }

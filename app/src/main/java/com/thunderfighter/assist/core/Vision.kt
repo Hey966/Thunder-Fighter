@@ -254,6 +254,9 @@ class Track(
     var reach: Reach? = null
     var tip = false
 
+    /** In how many seconds it begins to exist, for what is only announced so far. */
+    var from = 0f
+
     /** How much being touched by it matters now; less while it is only announced. */
     var heat = 1f
 }

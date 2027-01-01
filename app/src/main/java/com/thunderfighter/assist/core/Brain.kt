@@ -224,6 +224,7 @@ class Planner(private val options: Options) {
             val y = py + (ty - py) * f
             val soon = 1f - t
             for (b in threats) {
+                if (t < b.from) continue
                 val dx = max(0f, abs(b.x + b.vx * t - x) - b.halfW - (if (isMissile(b)) MISSILE else 0f))
                 // Shots may be a little less far than they seem, so do not cut in right behind them.
                 val off = y - b.y - b.vy * t

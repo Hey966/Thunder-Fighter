@@ -267,7 +267,9 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
         val gifts = gifts(raw, w, h).filter { g ->
             orbs.none { hypot(it.x - g.x, it.y - g.y) < 30f } && !inBeam(raw, w, h, g.x.toInt(), g.y.toInt())
         }
-        val sorted = joined(found.mapNotNull { sort(it, w, h) }, h)
+        val ship = redShip(raw, w, h)
+        val sorted = (joined(found.mapNotNull { sort(it, w, h) }, h)
+            .filter { ship == null || it.kind != Kind.ENEMY || abs(it.x - ship.x) > ship.halfW || abs(it.y - ship.y) > ship.halfH } + listOfNotNull(ship))
             .filter { b -> b.kind == Kind.ENEMY && b.halfW > 14f || gifts.none { hypot(it.x - b.x, it.y - b.y) < 12f } } + gifts
         val hulls = sorted.filter { it.kind == Kind.ENEMY && it.halfW >= 12f }
         val blobs = sorted.mapNotNull { b ->
@@ -626,6 +628,64 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
             r >= 130 && r - g >= 45 && b >= g + 10 && b <= r // Pink ones.
     }
 
+    /** A boss that is red all over, and so has the colour of shots rather than that of other enemies. */
+    internal fun redShip(pixels: IntArray, w: Int, h: Int): Blob? {
+        val columns = w / TILE
+        val rows = h / 2 / TILE
+        val hot = BooleanArray(columns * rows)
+        val red = BooleanArray(columns * rows) { i ->
+            var n = 0
+            var bright = 0
+            for (y in 1 until TILE step 2) for (x in 1 until TILE step 2) {
+                val c = pixels[(i / columns * TILE + y) * w + i % columns * TILE + x]
+                val r = (c shr 16) and 255
+                val g = (c shr 8) and 255
+                if (r >= 80 && g * 10 <= r * 4 && (c and 255) * 10 <= r * 4) n++
+                if (r >= 235 && g >= 110) bright++
+            }
+            hot[i] = bright >= 2
+            n >= TILE * TILE / 4 * 30 / 100
+        }
+        var best: Blob? = null
+        val queue = IntArray(red.size)
+        for (first in red.indices) {
+            if (!red[first]) continue
+            red[first] = false
+            queue[0] = first
+            var size = 1
+            var k = 0
+            var fire = 0
+            var left = columns
+            var right = 0
+            var top = rows
+            var low = 0
+            while (k < size) {
+                val x = queue[k] % columns
+                val y = queue[k] / columns
+                if (hot[queue[k++]]) fire++
+                left = min(left, x)
+                right = max(right, x)
+                top = min(top, y)
+                low = max(low, y)
+                // Across gaps, as our own shots cover parts of it.
+                for (cy in max(0, y - 1)..min(rows - 1, y + 1)) for (cx in max(0, x - 3)..min(columns - 1, x + 3)) {
+                    val j = cy * columns + cx
+                    if (!red[j]) continue
+                    red[j] = false
+                    queue[size++] = j
+                }
+            }
+            val halfW = (right - left + 1) * TILE / 2f
+            val halfH = (low - top + 1) * TILE / 2f
+            // The warning before a boss is red too, but as wide as the screen.
+            if (size < 30 || fire * 3 > size || halfW !in 35f..w * 0.3f || halfH !in 22f..h * 0.16f || size <= (best?.area ?: 0) / (TILE * TILE)) continue
+            // Shots in a fan leave more room between them.
+            if (size * 100 < (right - left + 1) * (low - top + 1) * 38) continue
+            best = Blob(Kind.ENEMY, left * TILE + halfW, top * TILE + halfH, halfW, halfH, size * TILE * TILE)
+        }
+        return best
+    }
+
     /** Parts of a big red ship: plain red all over, where every shot has a bright middle. */
     internal fun isPlate(b: Blob, pixels: IntArray, w: Int, h: Int): Boolean {
         if (b.y > h * 0.5f) return false
@@ -712,6 +772,7 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
         private const val RING_SIZE = 7f
         private const val FLAME = 17
         private const val PLATE = 14
+        private const val TILE = 8
         private const val SOLID = 7
         private const val RING = 14
         private const val RING_MIN = 15

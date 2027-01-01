@@ -65,6 +65,70 @@ class BeamsTest {
         assertTrue(lines().none { it.line == Line.CYAN })
     }
 
+    private fun charge(cx: Int, cy: Int, size: Float) {
+        for (y in -20..20) for (x in -20..20) {
+            val d = hypot(x.toFloat(), y.toFloat())
+            if (d < size) frame[(cy + y) * w + cx + x] = if (d < 3f) 0xFFFFFF else if (d < 7f) 0x70D8F0 else 0x4A98A0
+        }
+    }
+
+    /** The glow swells to a dim ball and shrinks again, one after the other on both sides. */
+    @Test
+    fun seesGlowsSwell() {
+        charge(70, 160, 18f)
+        charge(190, 160, 7.5f)
+        val glows = lines().filter { it.line == Line.GLOW }.sortedBy { it.x0 }
+        assertEquals(listOf(true, false), glows.map { it.swollen })
+        assertEquals(70f, glows[0].x0, 3f)
+        assertEquals(190f, glows[1].x0, 3f)
+    }
+
+    /** Charges two lasers, one right above the fighter; returns how far it is from the nearer one while they fire. */
+    private fun charged(startX: Float, sides: List<Float>, swells: Boolean = true): Pair<Float, Int> {
+        var x = startX
+        var y = h * 0.8f
+        var tx = 0f
+        var ty = 0f
+        var gap = Float.MAX_VALUE
+        var lines = 0
+        var beams = emptyList<Beam>()
+        val brain = Brain(object : Eyes {
+            override fun look(pixels: IntArray, w: Int, h: Int, ignore: Box?, px: Float, py: Float) =
+                Sight(listOf(Blob(Kind.ENEMY, 148f, 120f, 45f, 40f, 5000)), x, y, beams = beams)
+        }, Options())
+        for (tick in 0 until 60) {
+            val t = tick / 30f
+            beams = if (t !in 0.5f..1.35f) emptyList() else sides.mapIndexed { i, side ->
+                Beam(Line.GLOW, side, 160f, side, h.toFloat(), swells && (tick / 3 + i) % 3 == 0)
+            }
+            val d = brain.onFrame(IntArray(0), w, h, t.toDouble(), tx, ty)
+            lines = max(lines, d.lines)
+            val far = hypot(d.dx, d.dy)
+            val k = if (far > 0.01f) min(1f, 14f / far) else 0f
+            x += d.dx * k
+            y += d.dy * k
+            tx += d.dx * k
+            ty += d.dy * k
+            if (t in 1.35f..1.8f) gap = min(gap, sides.minOf { abs(it - x) })
+        }
+        return gap to lines
+    }
+
+    @Test
+    fun leavesTheLineBeforeTheLaserFires() {
+        for (x in listOf(85f, 96f, 110f, 190f, 199f, 210f)) {
+            val (gap, _) = charged(x, listOf(96f, 199f))
+            assertTrue("from $x only $gap away", gap >= 16f)
+        }
+    }
+
+    /** Sparks of our own shots look alike, but are single or do not swell. */
+    @Test
+    fun sparksAreNoLasers() {
+        assertEquals(0, charged(96f, listOf(96f)).second)
+        assertEquals(0, charged(96f, listOf(96f, 199f), false).second)
+    }
+
     @Test
     fun seesBlueLasersButNotOurShots() {
         for (i in 0..3) line(100 + i * 12, 300 - i * 70, 104 + i * 12, 250 - i * 70 + 110, 0x4480F0, 0xA0DAFF, 0xB7EFFF, 0x4A94EA)

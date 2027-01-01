@@ -13,7 +13,7 @@ import kotlin.math.sin
 internal fun isButton(x: Float, y: Float, w: Int, h: Int) = x < w * 0.20f && y > h * 0.74f && y < h * 0.93f
 
 /** What was found in one frame. [x]/[y] is the fighter, or null when it is not on screen. */
-class Sight(val blobs: List<Blob>, val x: Float?, val y: Float?, val talk: Boolean = false)
+class Sight(val blobs: List<Blob>, val x: Float?, val y: Float?, val talk: Boolean = false, val beams: List<Beam> = emptyList())
 
 /**
  * Whether people are talking: a wide blue panel, light at the top, dark further down and lighter again at the
@@ -141,6 +141,8 @@ class Formation(private val leftX: Int, private val rightX: Int, private val fla
         var y = my
         var top = 0f
         for (cy in max(0, my - LAG_Y)..min(h - 1, my + LAG_Y)) for (cx in max(0, mx - LAG_X)..min(w - 1, mx + LAG_X)) {
+            // The bomb button is brighter than any hull.
+            if (hypot(cx - w * 0.11f, cy - h * 0.88f) < 13f) continue
             // The narrow inner box rewards being centred, where the wide one has stopped growing.
             val s = count(hull, w, h, cx - 4, cy - 7, cx + 4, cy + 7) * 25f / 135f +
                 min(count(hull, w, h, cx - 9, cy - 10, cx + 9, cy + 10), FULL_HULL) * 15f / FULL_HULL -
@@ -232,8 +234,10 @@ class Formation(private val leftX: Int, private val rightX: Int, private val fla
  */
 class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: Formation = Formation.DEFAULT) : Eyes {
     private val vision = Vision(Palette(samples, tolerance, ::classify), intArrayOf(1, 1, 1, 3, 2))
+    private val lines = BeamFinder()
     private var missed = LOST
     private var clean = IntArray(0)
+    private var clear = IntArray(0)
     private var ring = BooleanArray(0)
     private var ringSum = IntArray(0)
     private var scores = ByteArray(0)
@@ -242,12 +246,21 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
     val match get() = formation.score
 
     override fun look(pixels: IntArray, w: Int, h: Int, ignore: Box?, px: Float, py: Float): Sight {
-        val talk = hasDialogue(pixels, w, h)
+        val raw = pixels
+        val talk = hasDialogue(raw, w, h)
+        val beams = lines.find(raw, w, h)
+        return look(withoutSunset(raw, w, h), raw, w, h, ignore, px, py, talk, beams)
+    }
+
+    private fun look(
+        pixels: IntArray, raw: IntArray, w: Int, h: Int, ignore: Box?, px: Float, py: Float, talk: Boolean, beams: List<Beam>,
+    ): Sight {
         val at = formation.find(pixels, w, h, px, py, if (missed < LOST) 26f + 5f * missed else null)
         // Found somewhere else, keep looking everywhere until that place is trusted.
         missed = if (at == null) missed + 1 else if (hypot(at.first - px, at.second - py) < 30f) 0 else max(missed, LOST)
-        val found = vision.detect(withoutClouds(pixels, w, h), w, h, ignore)
-        val gifts = gifts(pixels, w, h)
+        val found = vision.detect(withoutClouds(pixels, w, h, pixels !== raw), w, h, ignore)
+        val orbs = orbs(raw, w, h)
+        val gifts = gifts(raw, w, h).filter { g -> orbs.none { hypot(it.x - g.x, it.y - g.y) < 30f } }
         val sorted = joined(found.mapNotNull { sort(it, w, h) }, h)
             .filter { b -> b.kind == Kind.ENEMY && b.halfW > 14f || gifts.none { hypot(it.x - b.x, it.y - b.y) < 12f } } + gifts
         val hulls = sorted.filter { it.kind == Kind.ENEMY && it.halfW >= 12f }
@@ -255,25 +268,100 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
             when {
                 // Red and shiny details of an enemy move with it and are covered by its own outline.
                 b.kind != Kind.ENEMY && hulls.any { e -> abs(b.x - e.x) < e.halfW - 2f && abs(b.y - e.y) < e.halfH - 4f } -> null
+                // Their bright middle looks like a pickup.
+                b.halfW <= ORB && orbs.any { hypot(it.x - b.x, it.y - b.y) < ORB + 8f } -> null
                 b.kind == Kind.BULLET -> withRocket(b, pixels, w, h)
                 else -> b
             }
-        }
+        } + orbs
         if (at != null) {
             // Parts of the hull look like crystals.
             val others = blobs.filter { it.kind != Kind.ITEM || hypot(it.x - at.first, it.y - at.second) > 18f }
-            return Sight(others, at.first.toFloat(), at.second.toFloat(), talk)
+            return Sight(others, at.first.toFloat(), at.second.toFloat(), talk, beams)
         }
         // Fighters without such wingmen can still be found by colours the user has picked.
         val own = found.filter { it.kind == Kind.PLAYER }.maxByOrNull { it.area - hypot(it.x - px, it.y - py) }
-        return Sight(blobs, own?.x, own?.y, talk)
+        return Sight(blobs, own?.x, own?.y, talk, beams)
+    }
+
+    /**
+     * Blanks clouds lit by a low sun. They are as beige as some enemies, but also fill the lower half of the
+     * picture, where enemies are few.
+     */
+    private fun withoutSunset(pixels: IntArray, w: Int, h: Int): IntArray {
+        var warm = 0
+        var all = 0
+        for (y in h * 55 / 100 until h * 95 / 100 step 2) for (x in 0 until w step 2) {
+            val c = pixels[y * w + x]
+            val r = (c shr 16) and 255
+            val b = c and 255
+            if (isWarm(c) && r >= 150 && r - b >= 25) warm++
+            all++
+        }
+        if (warm * 100 < all * SUNSET) return pixels
+        if (clear.size != pixels.size) clear = IntArray(pixels.size)
+        for (i in pixels.indices) clear[i] = if (isWarm(pixels[i])) 0 else pixels[i]
+        return clear
+    }
+
+    private fun isWarm(c: Int): Boolean {
+        val r = (c shr 16) and 255
+        val g = (c shr 8) and 255
+        val b = c and 255
+        return b >= 90 && r >= g && g >= b - 4 && r - b in 16..90 && r - g < 45
+    }
+
+    /** Large blue bombs: a glowing middle inside a transparent cyan ball, several times the size of a pickup. */
+    private fun orbs(pixels: IntArray, w: Int, h: Int): List<Blob> {
+        val out = ArrayList<Blob>()
+        for (y in h / 10 until h * 95 / 100) for (x in 2 until w - 2) {
+            val c = pixels[y * w + x]
+            if ((c and 255) < 245 || ((c shr 8) and 255) < 240 || ((c shr 16) and 255) > 205) continue
+            if (out.any { hypot(it.x - x, it.y - y) < ORB } ||
+                ballAt(pixels, w, h, x, y, 5, true) < 7 || ballAt(pixels, w, h, x, y, 13, false) < 7 ||
+                ballAt(pixels, w, h, x, y, 19, false) < 7 || ballAt(pixels, w, h, x, y, 30, false) > 3
+            ) continue
+            // The middle of the glow, not its upper edge.
+            var n = 0
+            var sx = 0
+            var sy = 0
+            for (cy in y..min(h - 1, y + 10)) for (cx in max(0, x - 8)..min(w - 1, x + 8)) {
+                val k = pixels[cy * w + cx]
+                if ((k and 255) >= 240 && ((k shr 8) and 255) >= 235) {
+                    n++
+                    sx += cx
+                    sy += cy
+                }
+            }
+            out += Blob(Kind.BULLET, sx.toFloat() / n, sy.toFloat() / n, ORB, ORB, 1400)
+        }
+        return out
+    }
+
+    /** In how many of 8 directions it is cyan at this distance, outside the picture included. */
+    private fun ballAt(pixels: IntArray, w: Int, h: Int, x: Int, y: Int, far: Int, bright: Boolean): Int {
+        var n = 0
+        for (i in 0 until 8) {
+            val qx = x + (far * cos(i * PI / 4)).roundToInt()
+            val qy = y + (far * sin(i * PI / 4)).roundToInt()
+            if (qx !in 0 until w || qy !in 0 until h) {
+                if (far < 30) n++
+                continue
+            }
+            val c = pixels[qy * w + qx]
+            val r = (c shr 16) and 255
+            val g = (c shr 8) and 255
+            val b = c and 255
+            if (if (bright) g >= 185 && b >= 215 && r <= 170 else b >= 140 && g >= 115 && b - r >= 60) n++
+        }
+        return n
     }
 
     /**
      * Blanks clouds and white flashes, which look like huge grey enemies. Unlike hulls, they have wide
      * areas without any detail.
      */
-    private fun withoutClouds(pixels: IntArray, w: Int, h: Int): IntArray {
+    private fun withoutClouds(pixels: IntArray, w: Int, h: Int, sunset: Boolean): IntArray {
         if (clean.size != pixels.size) clean = IntArray(pixels.size)
         pixels.copyInto(clean)
         // Smooth spots mark coarse cells; everything white in or next to a marked cell goes.
@@ -292,6 +380,13 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
         }
         for (y in 0 until h) for (x in 0 until w)
             if (near[(y / CELL + 1) * cols + x / CELL + 1] && isWhite(pixels[y * w + x])) clean[y * w + x] = 0
+        // Our own pale shots turn lilac in front of beige clouds.
+        if (sunset) for (i in clean.indices) {
+            val c = clean[i]
+            val g = (c shr 8) and 255
+            val b = c and 255
+            if (b - g >= 8 && classify((c shr 16) and 255, g, b) == Kind.ENEMY) clean[i] = 0
+        }
         return clean
     }
 
@@ -449,6 +544,12 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
         /** Largest size of an enemy. */
         private const val HULL = 170f
         private const val CELL = 6
+
+        /** Share of beige in the lower half, in percent, that only clouds reach. */
+        private const val SUNSET = 8
+
+        /** Radius of a blue bomb. */
+        private const val ORB = 21f
         private const val ROCKET = 18
         private const val RING = 14
         private const val RING_MIN = 15

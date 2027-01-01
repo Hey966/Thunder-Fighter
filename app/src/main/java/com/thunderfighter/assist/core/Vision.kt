@@ -87,7 +87,12 @@ class Vision(private val palette: Palette, private val gaps: IntArray = NO_GAPS)
         for (i in 0 until n) if (labels[i].toInt() != 0) {
             val blob = fill(i, w, h)
             if (blob.area < MIN_AREA[blob.kind.ordinal]) continue
-            if (blob.kind == Kind.BULLET && blob.halfH >= LONG && blob.halfW <= WIDE && blob.halfH > blob.halfW * 1.6f) slice(blob, w, out)
+            if (blob.kind == Kind.BULLET && blob.halfH >= LONG && (
+                    blob.halfW <= WIDE && blob.halfH > blob.halfW * 1.6f ||
+                        // A fan of shots that touch where they start; damaged enemies are solid.
+                        blob.halfW > 12f && blob.area < SPARSE * 4f * blob.halfW * blob.halfH
+                    )
+            ) slice(blob, w, out)
             else out += blob
         }
         return out
@@ -166,6 +171,7 @@ class Vision(private val palette: Palette, private val gaps: IntArray = NO_GAPS)
         const val LONG = 18f
         const val WIDE = 30f
         const val SLICE = 16
+        const val SPARSE = 0.28f
 
         // Indexed by Kind.ordinal, in pixels of the downscaled frame.
         val MIN_AREA = intArrayOf(0, 12, 3, 30, 8)
@@ -194,6 +200,9 @@ class Track(
     var still = 0f
     var anchorX = x
     var anchorY = y
+
+    /** How much being touched by it matters now; less while it is only announced. */
+    var heat = 1f
 }
 
 /** Links blobs between frames so that each object gets a velocity. */

@@ -25,6 +25,8 @@ data class Decision(
     val bullets: Int, val enemies: Int, val items: Int,
     /** People are talking: the fight waits until the screen is tapped. */
     val talk: Boolean = false,
+    /** Warning lines and lasers being avoided. */
+    val lines: Int = 0,
 )
 
 /**
@@ -199,10 +201,10 @@ class Planner(private val options: Options) {
                 if (dx > REACH + extra || dy > REACH + extra) continue
                 val gap = hypot(dx, dy) - BODY - extra
                 // Grazing the wings is better than being hit in the middle, when there is no clean way out.
-                if (gap <= 0f) total += 400f * soon * (0.2f + 0.8f * min(1f, -gap / BODY))
+                if (gap <= 0f) total += b.heat * 400f * soon * (0.2f + 0.8f * min(1f, -gap / BODY))
                 else if (gap < MARGIN) {
                     val k = 1f - gap / MARGIN
-                    total += 25f * k * k * soon
+                    total += b.heat * 25f * k * k * soon
                 }
             }
             t += STEP
@@ -247,6 +249,7 @@ class Planner(private val options: Options) {
 class Brain(private val eyes: Eyes, private val options: Options) {
     private val tracker = Tracker()
     private val planner = Planner(options)
+    private val hazards = Hazards()
     private val delay = DelayEstimator(options.latency)
     val delaySeconds get() = delay.seconds
 
@@ -319,16 +322,17 @@ class Brain(private val eyes: Eyes, private val options: Options) {
             }
         }
         val enemies = ahead.filter { it.kind == Kind.ENEMY }
+        val lines = hazards.update(now, sight.beams, playerY, h, enemies)
         // Crystals fly to the fighter by themselves; what is already on top of it needs no chasing either.
         val items = ahead.filter {
             val dx = playerX - it.x
             val dy = playerY - it.y
             val gap = hypot(dx, dy)
-            it.kind == Kind.ITEM && it.age >= 2 && gap > 22f && (it.vx * dx + it.vy * dy) / gap < 90f
+            it.kind == Kind.ITEM && it.age >= 2 && gap > 22f && !hazards.owns(it) && (it.vx * dx + it.vy * dy) / gap < 90f
         }
         // Fast, straight-up projectiles are our own shots.
         val bullets = ahead.filter {
-            it.kind == Kind.BULLET && !(it.age >= 1 && it.vy < -250f && abs(it.vx) < 80f)
+            it.kind == Kind.BULLET && !hazards.owns(it) && !(it.age >= 1 && it.vy < -250f && abs(it.vx) < 80f)
         }
         val nowX = playerX + travelX - shownX
         val nowY = playerY + travelY - shownY
@@ -337,10 +341,10 @@ class Brain(private val eyes: Eyes, private val options: Options) {
             // The portraits look like enemies, but there is nothing to do.
             return Decision(0f, 0f, nowX, nowY, seen, 0, 0, 0, true)
         }
-        val target = planner.plan(nowX, nowY, w, h, bullets + enemies, enemies, items)
+        val target = planner.plan(nowX, nowY, w, h, bullets + enemies + lines, enemies, items)
         return Decision(
             target[0] - nowX, target[1] - nowY, nowX, nowY, seen,
-            bullets.size, enemies.size, items.size,
+            bullets.size, enemies.size, items.size, lines = hazards.size,
         )
     }
 

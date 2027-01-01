@@ -1,0 +1,189 @@
+package com.thunderfighter.assist.core
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+import kotlin.random.Random
+
+/** Lines drawn in the colours that were measured in videos of boss fights. */
+class BeamsTest {
+    private val w = 240
+    private val h = 540
+    private val frame = IntArray(w * h) { if (it % w in 150..175) 0x1450A0 else 0x1E1A24 }
+
+    private fun line(x0: Int, y0: Int, x1: Int, y1: Int, vararg colours: Int) {
+        for (y in y0 until min(y1, h)) {
+            val x = x0 + (x1 - x0) * (y - y0) / (y1 - y0)
+            for ((i, c) in colours.withIndex()) (x + i - colours.size / 2).let { if (it in 0 until w) frame[y * w + it] = c }
+        }
+    }
+
+    private fun lines() = BeamFinder().find(frame, w, h)
+
+    @Test
+    fun seesWarningLines() {
+        assertEquals(0, lines().size)
+        line(60, 50, 60, h, 0x390C16, 0x870818, 0x880414, 0x3A0914)
+        assertEquals(listOf(Line.WARNING), lines().map { it.line })
+        assertEquals(60f, lines()[0].x0, 2f)
+    }
+
+    @Test
+    fun redShotsAreNoWarning() {
+        for (y in 120 until 500 step 30) line(60, y, 60, y + 14, 0xE03020, 0xFF5028, 0xE03020)
+        assertEquals(0, lines().size)
+    }
+
+    @Test
+    fun seesGreenLasersAndTheirCharging() {
+        line(105, 230, 105, h, 0x6AEB1F, 0xACFE78, 0xF0FFE9, 0xCBFFB9, 0x74F120)
+        assertEquals(listOf(Line.GREEN), lines().map { it.line })
+        line(105, 230, 105, h, 0x1E1A24, 0x1E1A24, 0x1E1A24, 0x1E1A24, 0x1E1A24)
+        for (y in -7..7) for (x in -7..7) {
+            val d = hypot(x.toFloat(), y.toFloat())
+            if (d < 7.5f) frame[(200 + y) * w + 90 + x] = if (d < 2f) 0xAEFED4 else if (d < 5f) 0x74E270 else 0x225505
+        }
+        assertEquals(listOf(Line.ORB), lines().map { it.line })
+    }
+
+    @Test
+    fun seesBlueLasersButNotOurShots() {
+        for (i in 0..3) line(100 + i * 12, 300 - i * 70, 104 + i * 12, 250 - i * 70 + 110, 0x4480F0, 0xA0DAFF, 0xB7EFFF, 0x4A94EA)
+        assertEquals(0, lines().size)
+        line(225, 150, 185, 330, 0x4480F0, 0xA0DAFF, 0xB7EFFF, 0x4A94EA)
+        val found = lines()
+        assertEquals(listOf(Line.BLUE), found.map { it.line })
+        assertEquals(185f, found[0].x1, 3f)
+    }
+
+    /** Otherwise the fighter would avoid the line before it matters, or try to fetch the laser. */
+    @Test
+    fun linesAreNeitherShotsNorPickups() {
+        val empty = frame.copyOf()
+        fun watch(draw: (Int) -> Unit): List<Int> {
+            val brain = Brain(GameEyes(emptyList(), 45), Options())
+            val seen = (0 until 30).map {
+                empty.copyInto(frame)
+                draw(it)
+                brain.onFrame(frame, w, h, it / 30.0, 0f, 0f)
+            }
+            return listOf(seen.maxOf { it.bullets }, seen.maxOf { it.items }, seen.maxOf { it.lines })
+        }
+        assertEquals(listOf(0, 0, 0), watch { })
+        // Blinks: dark, bright, hardly there.
+        assertEquals(listOf(0, 0, 1), watch {
+            when (it / 4 % 3) {
+                0 -> line(60, 50, 60, h, 0x390C16, 0x870818, 0x880414, 0x3A0914)
+                1 -> line(60, 50, 60, h, 0x6E050F, 0xE6785A, 0xB83C1C, 0x6E050F)
+                else -> for (y in 50 until h step 40) line(60, y, 60, y + 14, 0x390C16, 0x870818, 0x880414, 0x3A0914)
+            }
+        })
+        assertEquals(listOf(0, 0, 1), watch { line(105, 230, 105, h, 0x6AEB1F, 0xACFE78, 0xF0FFE9, 0xCBFFB9, 0x74F120) })
+        assertEquals(listOf(0, 0, 1), watch { line(90, 90 + it * 7, 50, 270 + it * 7, 0x4480F0, 0xA0DAFF, 0xB7EFFF, 0x4A94EA) })
+    }
+    @Test
+    fun onlyLinesComingDownAreHostile() {
+        fun fly(speed: Float): Int {
+            val hazards = Hazards()
+            for (i in 0..5) {
+                val y = 250 + speed * i
+                hazards.update(i / 60f, listOf(Beam(Line.BLUE, 100f, y - 130, 100f, y)), 440f, h, emptyList())
+            }
+            return hazards.size
+        }
+        assertEquals(1, fly(7f))
+        assertEquals(0, fly(-7f))
+    }
+
+    @Test
+    fun aWarningCountsUntilTheMissileHasPassed() {
+        val hazards = Hazards()
+        val beam = listOf(Beam(Line.WARNING, 100f, 0f, 100f, h.toFloat()))
+        hazards.update(0f, beam, 440f, h, emptyList())
+        assertTrue(hazards.update(0.05f, beam, 440f, h, emptyList()).single().heat < 1f)
+        assertEquals(1f, hazards.update(1.5f - 0.6f, beam, 440f, h, emptyList()).single().let { hazards.update(1.8f, emptyList(), 440f, h, emptyList()).single().heat })
+        assertEquals(0, hazards.update(2.0f, emptyList(), 440f, h, emptyList()).size)
+    }
+
+    /** A boss announces missiles and fires lasers where the fighter is; 40 s. Returns hits and share of time in line. */
+    private fun fight(seed: Int, sees: Boolean): Pair<Int, Int> {
+        val random = Random(seed)
+        var px = w / 2f
+        var py = h * 0.78f
+        var tx = 0f
+        var ty = 0f
+        var goalX = 0f
+        var goalY = 0f
+        var lineX = Float.NaN
+        var lineAt = 1f
+        var laserX = 0f
+        var lean = 0f
+        var laserAt = 2.5f
+        var hits = 0
+        var lined = 0
+        var safe = 0f
+        var beams = emptyList<Beam>()
+        var boss = w / 2f
+        val brain = Brain(object : Eyes {
+            override fun look(pixels: IntArray, w: Int, h: Int, ignore: Box?, px: Float, py: Float) =
+                Sight(listOf(Blob(Kind.ENEMY, boss, 110f, 50f, 40f, 5000)), px, py, beams = if (sees) beams else emptyList())
+        }, Options())
+        for (tick in 0 until 2400) {
+            val t = tick / 60f
+            boss = w / 2f + 40f * sin(t * 0.5f)
+            if (t > lineAt + 3.2f) {
+                lineAt = t
+                lineX = Float.NaN
+            }
+            if (t >= lineAt && lineX.isNaN()) lineX = px
+            val age = t - lineAt
+            val missile = 60f + (age - 2.1f) * 760f
+            if (t > laserAt + 1.3f) {
+                laserAt = t
+                lean = random.nextFloat() * 0.3f - 0.15f
+                laserX = px + random.nextInt(-30, 30)
+            }
+            val tip = 150f + (t - laserAt) * 420f
+            val shown = ArrayList<Beam>()
+            if (age in 0f..1.9f && age % 0.8f < 0.4f) shown += Beam(Line.WARNING, lineX, 0f, lineX, h.toFloat())
+            val top = max(130f, tip - 170f)
+            fun laser(y: Float) = laserX + (y - py) * lean
+            if (t >= laserAt && min(tip, 520f) - top > 108f && random.nextFloat() > 0.3f) shown += Beam(Line.BLUE, laser(top), top, laser(min(tip, 520f)), min(tip, 520f))
+            beams = shown
+            val struck = !lineX.isNaN() && abs(missile - py) < 25f && abs(lineX - px) < 11f ||
+                t >= laserAt && py in top..tip && abs(laser(py) - px) < 7f
+            if (struck && t > safe) {
+                hits++
+                safe = t + 0.8f
+            }
+            if (abs(boss - px) < 50f) lined++
+            if (tick % 2 == 0) {
+                val d = brain.onFrame(IntArray(0), w, h, t.toDouble(), tx, ty)
+                goalX = tx + d.dx
+                goalY = ty + d.dy
+            }
+            val far = hypot(goalX - tx, goalY - ty)
+            if (far > 0.01f) {
+                val k = min(1f, 7f / far)
+                px += (goalX - tx) * k
+                py += (goalY - ty) * k
+                tx += (goalX - tx) * k
+                ty += (goalY - ty) * k
+            }
+        }
+        return hits to lined * 100 / 2400
+    }
+
+    @Test
+    fun keepsOutOfAnnouncedLines() {
+        val seen = (1..8).map { fight(it, true) }
+        val blind = (1..8).map { fight(it, false) }
+        println("lines hits=${seen.sumOf { it.first }} blind=${blind.sumOf { it.first }} lined=${seen.sumOf { it.second } / 8}%")
+        assertTrue(seen.sumOf { it.first } * 8 < blind.sumOf { it.first })
+    }
+}

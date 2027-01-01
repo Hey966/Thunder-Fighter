@@ -130,4 +130,40 @@ class EyesTest {
         hull(27, 432, 12, 12)
         assertEquals(emptyList<Blob>(), look().blobs.filter { it.kind == Kind.ENEMY })
     }
+
+    /** The see-through panel of a dialogue: lighter next to its edges, with a face at one end and some text. */
+    private fun dialogue(top: Int, halfW: Int = 117) {
+        for (y in top..top + 52) {
+            val c = if (y < top + 6) 0x144A83 else if (y < top + 44) 0x0D264C else 0x083A70
+            box(120, y, halfW, 0, c)
+        }
+        box(30, top + 26, 24, 24, 0x38A0B0)
+        box(120, top + 16, 40, 3, 0xF0F0F0)
+    }
+
+    @Test
+    fun noticesDialogues() {
+        fighter(120, 418)
+        assertEquals(false, look().talk)
+        dialogue(152)
+        assertEquals(true, look().talk)
+        dialogue(280)
+        assertEquals(true, look().talk)
+    }
+
+    /** The offer to buy a new life looks alike, but is narrower, and nothing may be tapped then. */
+    @Test
+    fun offersAreNoDialogue() {
+        fighter(120, 418)
+        dialogue(232, 98)
+        assertEquals(false, look().talk)
+    }
+
+    @Test
+    fun waterIsNoDialogue() {
+        fighter(120, 418)
+        box(120, 200, 117, 25, 0x1450A0)
+        box(120, 300, 117, 80, 0x144A83)
+        assertEquals(false, look().talk)
+    }
 }

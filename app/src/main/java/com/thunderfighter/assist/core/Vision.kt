@@ -253,7 +253,9 @@ class Tracker {
         val it = tracks.iterator()
         while (it.hasNext()) {
             val t = it.next()
-            if (t !in usedTracks && (t.age == 0 || ++t.misses > 2)) it.remove()
+            // Shots keep coming while our own beams cover them.
+            val patience = if (t.kind == Kind.BULLET && t.age >= 4) 5 else 2
+            if (t !in usedTracks && (t.age == 0 || ++t.misses > patience)) it.remove()
         }
         val known = usedTracks.filter { it.age >= 2 }
         for (b in blobs) if (b !in usedBlobs) tracks += Track(b.kind, b.x, b.y, b.halfW, b.halfH).also { t ->

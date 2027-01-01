@@ -6,6 +6,7 @@ import android.graphics.Path
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import kotlin.math.hypot
 import kotlin.math.min
 
@@ -38,6 +39,7 @@ class FingerDriver(
     private var firstAim = 0L
     private var worked = false
     private var tremble = 1f
+    private var lastTap = 0L
 
     /** The service can be connected while no drag ever takes effect; seen on a freshly started emulator. */
     val stuck get() = !worked && firstAim != 0L && SystemClock.uptimeMillis() - firstAim > 3000
@@ -65,6 +67,20 @@ class FingerDriver(
     /** Lifts the finger once the running stroke ends. */
     fun release() {
         active = false
+    }
+
+    /** Taps an empty spot low on the screen, again and again, to get through a dialogue. */
+    fun skip() {
+        // The running stroke lifts the finger by itself once it ends.
+        active = false
+        val now = SystemClock.uptimeMillis()
+        if (busy || stroke != null || now - lastTap < TAP_EVERY) return
+        lastTap = now
+        Log.i("Assist", "tap to skip the dialogue")
+        // Between the skill buttons in the corners, and above the navigation bar.
+        val path = at(width * 0.5f, height * 0.92f)
+        send(GestureDescription.StrokeDescription(path, 0, 40), null, x, y)
+        lastSend = 0L
     }
 
     private fun next() {
@@ -151,5 +167,6 @@ class FingerDriver(
 
     private companion object {
         const val SEGMENT = 32L
+        const val TAP_EVERY = 250L
     }
 }

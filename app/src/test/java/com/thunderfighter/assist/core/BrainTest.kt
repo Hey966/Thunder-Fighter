@@ -241,4 +241,39 @@ class BrainTest {
         val to = planner.plan(30f, 440f, w, h, emptyList(), emptyList(), emptyList())
         assertTrue("x=${to[0]}", to[0] >= w * 0.24f)
     }
+
+    @Test
+    fun rememberShotsBehindOurOwnBeam() {
+        val tracker = Tracker()
+        for (i in 0..8) tracker.update(listOf(Blob(Kind.BULLET, 100f, 100f + i * 4, 4f, 4f, 40)), 1f / 30)
+        for (i in 9..12) tracker.update(emptyList(), 1f / 30)
+        assertEquals(1, tracker.tracks.size)
+        assertEquals(148f, tracker.tracks[0].y, 4f)
+        for (i in 13..20) tracker.update(emptyList(), 1f / 30)
+        assertEquals(0, tracker.tracks.size)
+    }
+
+    @Test
+    fun waitsWhilePeopleTalk() {
+        var talk = false
+        val portrait = Blob(Kind.ENEMY, 30f, 170f, 20f, 20f, 1000)
+        val brain = Brain(object : Eyes {
+            override fun look(pixels: IntArray, w: Int, h: Int, ignore: Box?, px: Float, py: Float) =
+                Sight(listOf(portrait), 180f, 400f, talk)
+        }, Options())
+        fun run(from: Int, to: Int): Decision {
+            var d: Decision? = null
+            for (i in from until to) d = brain.onFrame(IntArray(0), w, h, i / 30.0, 0f, 0f)
+            return d!!
+        }
+        assertTrue(hypot(run(0, 30).dx, 0f) > 5f)
+        talk = true
+        // A single frame proves nothing.
+        assertEquals(false, run(30, 31).talk)
+        val d = run(31, 40)
+        assertEquals(true, d.talk)
+        assertEquals(0f, hypot(d.dx, d.dy), 0f)
+        talk = false
+        assertEquals(false, run(40, 50).talk)
+    }
 }

@@ -41,18 +41,24 @@ private class ArenaView(context: Context) : View(context) {
     private var logged = 0
     private var fromX = 0f
     private var fromY = 0f
+    private var talkAt = 12f
+    private var taps = 0
+    private var talkSince = 0L
 
     override fun onDraw(canvas: Canvas) {
         val k = width / 240f
         val s = sim ?: ArenaSim(240f, height / k, System.nanoTime().toInt()).also { sim = it }
         val now = System.nanoTime()
-        if (last != 0L) s.step(((now - last) / 1e9f).coerceAtMost(0.05f))
+        val talking = s.time >= talkAt
+        if (talking && talkSince == 0L) talkSince = now
+        if (last != 0L && !talking) s.step(((now - last) / 1e9f).coerceAtMost(0.05f))
         last = now
         canvas.drawColor(ArenaSim.BACKGROUND)
         s.draw { x, y, hw, hh, c ->
             paint.color = c
             canvas.drawRect((x - hw) * k, (y - hh) * k, (x + hw) * k, (y + hh) * k, paint)
         }
+        if (talking) drawTalk(canvas, k)
         val line = "時間 ${s.time.toInt()}　被擊中 ${s.hits}　擊落 ${s.kills}　道具 ${s.collected}/${s.itemsSpawned}"
         canvas.drawText(line, 16f, height - 60f, text)
         if (s.time.toInt() / 10 > logged) {
@@ -62,9 +68,28 @@ private class ArenaView(context: Context) : View(context) {
         postInvalidateOnAnimation()
     }
 
+    /** Like the dialogues of the game, which stop everything until they have been tapped away. */
+    private fun drawTalk(canvas: Canvas, k: Float) {
+        val top = 190f
+        for ((from, to, colour) in listOf(
+            Triple(0f, 8f, 0xFF144A83.toInt()), Triple(8f, 45f, 0xFF0D264C.toInt()), Triple(45f, 52f, 0xFF083A70.toInt()),
+        )) {
+            paint.color = colour
+            canvas.drawRect(4 * k, (top + from) * k, 236 * k, (top + to) * k, paint)
+        }
+        canvas.drawText("練習對話 ${taps + 1}/3，點一下繼續", 70 * k, (top + 28) * k, text)
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        if (e.actionMasked == MotionEvent.ACTION_MOVE) {
+        val s = sim
+        if (e.actionMasked == MotionEvent.ACTION_DOWN && s != null && s.time >= talkAt && ++taps == 3) {
+            Log.i("Assist", "arena dialogue gone after ${(System.nanoTime() - talkSince) / 1000000} ms")
+            taps = 0
+            talkSince = 0L
+            talkAt = s.time + 15f
+        }
+        if (e.actionMasked == MotionEvent.ACTION_MOVE && talkSince == 0L) {
             val k = width / 240f
             sim?.drag((e.x - fromX) / k, (e.y - fromY) / k)
         }

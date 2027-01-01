@@ -23,6 +23,8 @@ data class Decision(
     val playerX: Float, val playerY: Float,
     val playerSeen: Boolean,
     val bullets: Int, val enemies: Int, val items: Int,
+    /** People are talking: the fight waits until the screen is tapped. */
+    val talk: Boolean = false,
 )
 
 /**
@@ -120,13 +122,15 @@ class Planner(private val options: Options) {
         var bestCost = Float.MAX_VALUE
         var bestX = px
         var bestY = py
+        var lastCost = 0f
         fun consider(cx: Float, cy: Float) {
             val x = cx.coerceIn(minX, maxX)
             val y = cy.coerceIn(minY, maxY)
             var cost = pull * hypot(x - goalX, y - goalY) + 0.05f * hypot(x - px, y - py)
             for (e in above) if (abs(e.x - x) < e.halfW + side(e)) cost += 0.5f * max(0f, e.y + e.halfH + room(e) - y)
             if (x < w * CORNER_X && y > h * CORNER_Y) cost += 15f
-            if (!lastX.isNaN() && hypot(x - lastX, y - lastY) > 5f) cost += 8f
+            // Changing our mind halfway is what leads into shots, so another way out has to be clearly better.
+            if (!lastX.isNaN() && hypot(x - lastX, y - lastY) > 5f) cost += 8f + 0.3f * lastCost
             if (cost < bestCost) cost += danger(px, py, x, y, near, 0f)
             if (cost < bestCost) {
                 bestCost = cost
@@ -134,7 +138,11 @@ class Planner(private val options: Options) {
                 bestY = y
             }
         }
-        if (!lastX.isNaN()) consider(lastX, lastY)
+        lastCost = 0f
+        if (!lastX.isNaN()) {
+            consider(lastX, lastY)
+            lastCost = min(bestCost, 1000f)
+        }
         consider(px, py)
         consider(goalX, goalY)
         for (radius in RADII) for (i in 0 until 16) {
@@ -190,7 +198,8 @@ class Planner(private val options: Options) {
                 val dy = max(0f, abs(b.y + b.vy * t - y) - b.halfH)
                 if (dx > REACH + extra || dy > REACH + extra) continue
                 val gap = hypot(dx, dy) - BODY - extra
-                if (gap <= 0f) total += 400f * soon
+                // Grazing the wings is better than being hit in the middle, when there is no clean way out.
+                if (gap <= 0f) total += 400f * soon * (0.2f + 0.8f * min(1f, -gap / BODY))
                 else if (gap < MARGIN) {
                     val k = 1f - gap / MARGIN
                     total += 25f * k * k * soon
@@ -249,6 +258,7 @@ class Brain(private val eyes: Eyes, private val options: Options) {
     private var playerY = Float.NaN
     private var travelAtFix = floatArrayOf(0f, 0f)
     private var found = false
+    private var talking = 0
     private var strayX = 0f
     private var strayY = 0f
     private var strays = 0
@@ -322,6 +332,11 @@ class Brain(private val eyes: Eyes, private val options: Options) {
         }
         val nowX = playerX + travelX - shownX
         val nowY = playerY + travelY - shownY
+        talking = if (sight.talk) min(talking + 1, TALK * 2) else max(0, talking - 1)
+        if (talking >= TALK) {
+            // The portraits look like enemies, but there is nothing to do.
+            return Decision(0f, 0f, nowX, nowY, seen, 0, 0, 0, true)
+        }
         val target = planner.plan(nowX, nowY, w, h, bullets + enemies, enemies, items)
         return Decision(
             target[0] - nowX, target[1] - nowY, nowX, nowY, seen,
@@ -369,6 +384,9 @@ class Brain(private val eyes: Eyes, private val options: Options) {
         const val HUD_SECONDS = 2f
         const val NEAR = 18f
         const val STRAYS = 10
+
+        /** Frames in a row before a dialogue is believed. */
+        const val TALK = 4
         const val ASTRAY = 0.4f
     }
 }

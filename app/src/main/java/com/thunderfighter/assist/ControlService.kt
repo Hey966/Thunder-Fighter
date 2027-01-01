@@ -234,6 +234,7 @@ class ControlService : AccessibilityService() {
         var lastStatus = 0L
         var frames = 0
         var work = 0L
+        var talking = false
         Engine.onFrame = { pixels, w, h, mirror ->
             val now = SystemClock.elapsedRealtime()
             val began = System.nanoTime()
@@ -242,12 +243,15 @@ class ControlService : AccessibilityService() {
             frames++
             if (d.playerSeen) lastSeen = now
             val lost = now - lastSeen > 1000
+            // A dialogue can darken everything, so once begun it need not show the fighter. Menus never did.
+            talking = d.talk && (!lost || talking)
+            val talk = talking
             main.post {
                 if (driver === finger) {
                     if (lost && away) return@post stop("已離開遊戲，自動停止")
                     finger.mayTouch = d.playerSeen
                     // Without a fighter this is probably a menu, so keep the finger off the screen.
-                    if (lost) finger.release() else finger.aim(d.dx, d.dy, d.playerX, d.playerY)
+                    if (talk) finger.skip() else if (lost) finger.release() else finger.aim(d.dx, d.dy, d.playerX, d.playerY)
                     if (finger.stuck) stop("系統沒有執行拖曳，請到無障礙設定把「雷霆輔助器」關閉再開啟")
                 }
             }
@@ -255,7 +259,7 @@ class ControlService : AccessibilityService() {
             video?.add(
                 mirror,
                 "%.2fs %s 機%.0f,%.0f 移%.0f,%.0f".format(
-                    (now - zero) / 1000f, if (d.playerSeen) "見" else if (lost) "丟" else "漏", d.playerX, d.playerY, d.dx, d.dy,
+                    (now - zero) / 1000f, if (talk) "話" else if (d.playerSeen) "見" else if (lost) "丟" else "漏", d.playerX, d.playerY, d.dx, d.dy,
                 ),
                 "彈%d 敵%d 道%d 手%.0f,%.0f 斷%d 延%.2f 週%.0f".format(
                     d.bullets, d.enemies, d.items, finger.travelX, finger.travelY, finger.interruptions,
@@ -273,7 +277,7 @@ class ControlService : AccessibilityService() {
                 work = 0
                 main.post {
                     if (driver === finger) status.text =
-                        if (lost) "找不到戰機" else "彈${d.bullets} 敵${d.enemies} 道${d.items}"
+                        if (talk) "跳過對話" else if (lost) "找不到戰機" else "彈${d.bullets} 敵${d.enemies} 道${d.items}"
                 }
             }
         }

@@ -13,8 +13,63 @@ import kotlin.math.sin
 internal fun isButton(x: Float, y: Float, w: Int, h: Int) = x < w * 0.20f && y > h * 0.74f && y < h * 0.93f
 
 /** What was found in one frame. [x]/[y] is the fighter, or null when it is not on screen. */
-class Sight(val blobs: List<Blob>, val x: Float?, val y: Float?)
+class Sight(val blobs: List<Blob>, val x: Float?, val y: Float?, val talk: Boolean = false)
 
+/**
+ * Whether people are talking: a wide blue panel, light at the top, dark further down and lighter again at the
+ * very bottom. What is behind shows through a little, so only rows without text or borders are compared.
+ */
+internal fun hasDialogue(pixels: IntArray, w: Int, h: Int): Boolean {
+    val from = w * 30 / 100
+    val to = w * 70 / 100
+
+    /** How green a row is on average, or -1 if it is not one even blue. */
+    fun row(y: Int): Int {
+        var r = 0
+        var g = 0
+        var b = 0
+        var n = 0
+        for (x in from until to step 2) {
+            val c = pixels[y * w + x]
+            r += (c shr 16) and 255
+            g += (c shr 8) and 255
+            b += c and 255
+            n++
+        }
+        r /= n
+        g /= n
+        b /= n
+        if (r > 60 || g !in 25..115 || b - g < 20 || g - r < 12) return -1
+        var same = 0
+        for (x in from until to step 2) {
+            val c = pixels[y * w + x]
+            if (abs(((c shr 16) and 255) - r) <= 26 && abs(((c shr 8) and 255) - g) <= 20 && abs((c and 255) - b) <= 28) same++
+        }
+        return if (same * 100 >= n * 85) g else -1
+    }
+
+    /** Whether the panel goes on to the edge of the screen; the question whether to pay for a new life does not. */
+    fun wide(y: Int, green: Int) = listOf(w * 4 / 100..w * 6 / 100, w * 94 / 100..w * 96 / 100).any { side ->
+        side.all { x ->
+            listOf(y + 2, y + 3).all {
+                val c = pixels[it * w + x]
+                abs(((c shr 8) and 255) - green) <= 24 && (c and 255) - ((c shr 16) and 255) >= 50
+            }
+        }
+    }
+
+    // The height follows from the width, which is that of the screen.
+    val dark = w * 18 / 100
+    val bottom = w * 205 / 1000
+    for (y in h * 20 / 100 until min(h * 60 / 100, h - bottom - 4)) {
+        val top = row(y)
+        if (top < 58 || row(y + 1) < 55 || !wide(y, top)) continue
+        val low = row(y + dark)
+        if (low < 0 || low > top - 18 || row(y + dark - 2) < 0) continue
+        for (d in bottom - 2..bottom + 2) if (row(y + d) >= low + 10 && row(y + d - 2) >= low + 5) return true
+    }
+    return false
+}
 interface Eyes {
     /** ([px], [py]) is where the fighter should be. */
     fun look(pixels: IntArray, w: Int, h: Int, ignore: Box?, px: Float, py: Float): Sight
@@ -29,7 +84,7 @@ class ColourEyes(palette: Palette) : Eyes {
         val seen = blobs.filter { it.kind == Kind.PLAYER }.maxByOrNull { it.area - hypot(it.x - px, it.y - py) }
         // Our own beam often shares the fighter's colours and stretches the blob upwards.
         val y = seen?.let { it.y + it.halfH - min(it.halfH, w * 0.10f) }
-        return Sight(blobs.filter { it.kind != Kind.PLAYER }, seen?.x, y)
+        return Sight(blobs.filter { it.kind != Kind.PLAYER }, seen?.x, y, hasDialogue(pixels, w, h))
     }
 }
 
@@ -153,7 +208,7 @@ class Formation(private val leftX: Int, private val rightX: Int, private val fla
         private const val CLEAR = 45f
 
         /** Measured in a recording of one fighter with its usual two wingmen. */
-        val DEFAULT = Formation(-37, 37, 10)
+        val DEFAULT get() = Formation(-37, 37, 10)
 
         private fun isHull(c: Int): Boolean {
             val r = (c shr 16) and 255
@@ -187,6 +242,7 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
     val match get() = formation.score
 
     override fun look(pixels: IntArray, w: Int, h: Int, ignore: Box?, px: Float, py: Float): Sight {
+        val talk = hasDialogue(pixels, w, h)
         val at = formation.find(pixels, w, h, px, py, if (missed < LOST) 26f + 5f * missed else null)
         // Found somewhere else, keep looking everywhere until that place is trusted.
         missed = if (at == null) missed + 1 else if (hypot(at.first - px, at.second - py) < 30f) 0 else max(missed, LOST)
@@ -206,11 +262,11 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
         if (at != null) {
             // Parts of the hull look like crystals.
             val others = blobs.filter { it.kind != Kind.ITEM || hypot(it.x - at.first, it.y - at.second) > 18f }
-            return Sight(others, at.first.toFloat(), at.second.toFloat())
+            return Sight(others, at.first.toFloat(), at.second.toFloat(), talk)
         }
         // Fighters without such wingmen can still be found by colours the user has picked.
         val own = found.filter { it.kind == Kind.PLAYER }.maxByOrNull { it.area - hypot(it.x - px, it.y - py) }
-        return Sight(blobs, own?.x, own?.y)
+        return Sight(blobs, own?.x, own?.y, talk)
     }
 
     /**

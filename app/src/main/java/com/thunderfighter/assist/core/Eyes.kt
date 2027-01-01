@@ -277,7 +277,7 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
                 // Their bright middle looks like a pickup.
                 b.halfW <= ORB && orbs.any { hypot(it.x - b.x, it.y - b.y) < ORB + 8f } -> null
                 b.kind == Kind.ITEM && b !in gifts && inStream(b, raw, w, h) -> null
-                b.kind == Kind.BULLET -> withRocket(b, pixels, w, h)
+                b.kind == Kind.BULLET -> if (isOwnRing(b, raw, w, h) || isPaint(b, raw, w, h) || isCaption(b, raw, w, h)) null else withRocket(b, pixels, w, h)
                 else -> b
             }
         } + orbs
@@ -552,6 +552,64 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
         return out + others
     }
 
+    /**
+     * Our own missiles are silver with two crimson rings and a green flame. A video washes the thin rings out, but
+     * on the screen itself they are as red as hostile shots, and there are always some right in front of us.
+     */
+    internal fun isOwnRing(b: Blob, pixels: IntArray, w: Int, h: Int): Boolean {
+        if (b.part || b.halfW > RING_SIZE || b.halfH > RING_SIZE) return false
+        val x = b.x.toInt()
+        val y = b.y.toInt()
+        var silver = 0
+        var green = 0
+        var cold = 0
+        var red = 0
+        for (cy in max(0, y - FLAME)..min(h - 1, y + FLAME)) for (cx in max(0, x - FLAME)..min(w - 1, x + FLAME)) {
+            val c = pixels[cy * w + cx]
+            val r = (c shr 16) and 255
+            val g = (c shr 8) and 255
+            val v = c and 255
+            if (g >= 120 && g - r >= 45 && g - v >= 60) green++
+            if (abs(cx - x) > b.halfW + 3f || abs(cy - y) > b.halfH + 3f) continue
+            if (minOf(r, g, v) >= 105 && maxOf(r, g, v) - minOf(r, g, v) <= 50) silver++
+            if (classify(r, g, v) == Kind.BULLET) {
+                red++
+                if (v >= g - 12) cold++
+            }
+        }
+        // Hostile shots are orange, or have nothing silver next to them.
+        return silver >= 4 && cold * 2 > red && (green >= 6 || silver >= 9)
+    }
+
+    /** Shaded edges of an enemy that flashes salmon are redder than the rest of it, but much duller than shots. */
+    internal fun isPaint(b: Blob, pixels: IntArray, w: Int, h: Int): Boolean {
+        if (b.part || b.halfW > 12f || b.halfH > 12f) return false
+        var salmon = 0
+        var all = 0
+        for (y in max(0, (b.y - b.halfH).toInt() - 5)..min(h - 1, (b.y + b.halfH).toInt() + 5))
+            for (x in max(0, (b.x - b.halfW).toInt() - 5)..min(w - 1, (b.x + b.halfW).toInt() + 5)) {
+                val c = pixels[y * w + x]
+                val r = (c shr 16) and 255
+                val g = (c shr 8) and 255
+                val v = c and 255
+                all++
+                if (r >= 130 && g in 60..135 && r - g in 45..125 && abs(g - v) <= 24) salmon++
+                if (abs(x - b.x) <= b.halfW + 1f && abs(y - b.y) <= b.halfH + 1f && r >= 200 && (g - v >= 35 || g <= 60 || g >= 190)) return false
+            }
+        return salmon * 100 >= all * 18
+    }
+
+    /** The edges of golden captions, such as the multiplier where an enemy blew up, and of the signs in pickups. */
+    internal fun isCaption(b: Blob, pixels: IntArray, w: Int, h: Int): Boolean {
+        if (b.part || b.halfW > 12f || b.halfH > 9f) return false
+        var gold = 0
+        for (y in max(0, b.y.toInt() - 8)..min(h - 1, b.y.toInt() + 8)) for (x in max(0, b.x.toInt() - 8)..min(w - 1, b.x.toInt() + 8)) {
+            val c = pixels[y * w + x]
+            if ((c shr 16) and 255 >= 225 && (c shr 8) and 255 in 140..215 && c and 255 <= 75) gold++
+        }
+        return gold >= 32
+    }
+
     /** Falling rockets are black with a flame on top; only the flame has a colour of its own. */
     private fun withRocket(b: Blob, pixels: IntArray, w: Int, h: Int): Blob {
         val top = (b.y + b.halfH).toInt() + 2
@@ -602,6 +660,10 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
         /** Radius of a blue bomb. */
         private const val ORB = 21f
         private const val ROCKET = 18
+
+        /** Largest half size of the red rings on our own missiles, and how far from them their flame can be. */
+        private const val RING_SIZE = 7f
+        private const val FLAME = 17
         private const val RING = 14
         private const val RING_MIN = 15
         private const val RING_AREA = 50

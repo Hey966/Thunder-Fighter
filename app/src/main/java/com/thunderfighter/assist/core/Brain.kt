@@ -57,10 +57,12 @@ class Planner(private val options: Options) {
         var pull = 0.2f
 
         // Let items come down, shooting meanwhile, rather than climbing up to the enemies for them.
+        val hitting = options.attack && enemies.any { it.y < py && it.age >= KNOWN && abs(it.x - px) < it.halfW + BEAM }
+        val low = h * (if (hitting) 0.56f else 0.48f)
         val item = if (options.collect)
             items.filter {
                 // Small ones must be falling, and not trail us: glints of our own exhaust look like crystals.
-                it.age >= STEADY && it.y + it.vy * 0.5f > h * 0.48f && (it.halfW >= 10f ||
+                it.age >= STEADY && it.y + it.vy * 0.5f > low && (it.halfW >= 10f ||
                     it.vy > 10f && (it.y < py + 8f || hypot(it.x - px, it.y - py) > 45f))
             }.minByOrNull {
                 // Power-ups first, and no wavering between two.
@@ -91,7 +93,7 @@ class Planner(private val options: Options) {
 
         // Only threats whose path comes near the positions considered below can matter.
         val far = max(RADII.last(), hypot(goalX - px, goalY - py)) + REACH + ROOMY + MISSILE
-        val near = steady(threats).filter { b ->
+        val near = steady(threats.filter { sure(it, px, py) }).filter { b ->
             val reachX = far + b.halfW
             val reachY = far + b.halfH
             val dx = b.x - px
@@ -183,6 +185,10 @@ class Planner(private val options: Options) {
         return aimX
     }
 
+    /** Sparks and glints last a picture or two and seem to fly anywhere; a real shot that far away leaves time to be sure. */
+    private fun sure(b: Track, px: Float, py: Float) = b.kind != Kind.BULLET || b.age >= SURE ||
+        max(abs(b.x - px) - b.halfW, abs(b.y - py) - b.halfH) < CLOSE
+
     /** Enemies flash and fall into pieces, which looks like sudden speed; taken seriously, it sends us into real shots. */
     private fun steady(threats: List<Track>) = threats.filter { it.kind != Kind.ENEMY || it.age >= STEADY }.map { e ->
         if (e.kind != Kind.ENEMY) e else Track(e.kind, e.x, e.y, e.halfW, e.halfH).also {
@@ -236,6 +242,8 @@ class Planner(private val options: Options) {
         /** Frames something must have been seen before it is worth moving for. */
         const val STEADY = 4
         const val CALM = 4
+        const val SURE = 3
+        const val CLOSE = 60f
 
         /** The same for enemies to line up with, which flash and explode a lot. */
         const val KNOWN = 6

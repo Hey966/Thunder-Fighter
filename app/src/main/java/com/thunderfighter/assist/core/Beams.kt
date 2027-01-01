@@ -6,9 +6,9 @@ import kotlin.math.min
 
 /**
  * What a line across the picture means. A red one only announces a missile, which then comes down right
- * there, too fast to be dodged on sight. A green orb announces a laser straight below it.
+ * there, too fast to be dodged on sight. A green orb or a cyan glow announces a laser straight below it.
  */
-enum class Line { WARNING, ORB, GREEN, BLUE }
+enum class Line { WARNING, ORB, GLOW, GREEN, CYAN, BLUE }
 
 /** A line from its upper to its lower end. */
 class Beam(val line: Line, val x0: Float, val y0: Float, val x1: Float, val y1: Float) {
@@ -24,6 +24,7 @@ class BeamFinder {
         val out = ArrayList<Beam>()
         upright(pixels, w, h, out)
         orb(pixels, w, h, out)
+        glow(pixels, w, h, out)
         blue(pixels, w, h, out)
         return out
     }
@@ -32,11 +33,15 @@ class BeamFinder {
     private fun upright(pixels: IntArray, w: Int, h: Int, out: ArrayList<Beam>) {
         val redTop = h * 20 / 100
         val greenTop = h * 50 / 100
+        // Our own wide beam is cyan too, but never below us.
+        val cyanLow = h * 82 / 100
         val end = h * 94 / 100
         var x = 4
         while (x < w - 4) {
             var red = 0
             var green = 0
+            var cyan = 0
+            var low = 0
             for (y in redTop until end step 2) {
                 val i = y * w + x
                 val c = pixels[i]
@@ -47,14 +52,19 @@ class BeamFinder {
                     r - ((pixels[i - 3] shr 16) and 255) >= 40 && r - ((pixels[i + 3] shr 16) and 255) >= 40
                 ) red++
                 if (y >= greenTop && g >= 190 && g - r >= 60 && g - b >= 90) green++
+                if (y >= greenTop && isCyan(c)) {
+                    cyan++
+                    if (y >= cyanLow) low++
+                }
             }
             val line = when {
                 red * 2 >= (end - redTop) * 60 / 100 -> Line.WARNING
                 green * 2 >= (end - greenTop) * 60 / 100 -> Line.GREEN
+                cyan * 2 >= (end - greenTop) * 60 / 100 && low * 2 >= (end - cyanLow) * 85 / 100 -> Line.CYAN
                 else -> null
             }
             if (line != null && out.none { it.line == line && x - it.x0 < 8f }) {
-                out += Beam(line, x + 0.5f, if (line == Line.GREEN) h * 0.3f else 0f, x + 0.5f, h.toFloat())
+                out += Beam(line, x + 0.5f, if (line == Line.WARNING) 0f else h * 0.3f, x + 0.5f, h.toFloat())
             }
             x++
         }
@@ -74,6 +84,30 @@ class BeamFinder {
                 if (isGreen(pixels[(y + DIRECTIONS[k + 1] * 9) * w + x + DIRECTIONS[k] * 9], 200)) far++
             }
             if (near >= 7 && far <= 1) out += Beam(Line.ORB, x + 0.5f, y.toFloat(), x + 0.5f, h.toFloat())
+        }
+    }
+
+    private fun isCyan(c: Int): Boolean {
+        val r = (c shr 16) and 255
+        val g = (c shr 8) and 255
+        val b = c and 255
+        return b >= 190 && g >= 140 && b - r >= 50 && b >= g - 10
+    }
+
+    /** A white spot inside a cyan glow, where a cyan laser is being charged. */
+    private fun glow(pixels: IntArray, w: Int, h: Int, out: ArrayList<Beam>) {
+        for (y in h * 20 / 100 until h * 50 / 100) for (x in 12 until w - 12) {
+            val c = pixels[y * w + x]
+            if (minOf((c shr 16) and 255, (c shr 8) and 255) < 225 || (c and 255) < 240) continue
+            if (out.any { it.line == Line.GLOW && abs(it.x0 - x) < 14f && abs(it.y0 - y) < 14f }) continue
+            var near = 0
+            for (k in DIRECTIONS.indices step 2) {
+                for (far in 4..7) if (isCyan(pixels[(y + DIRECTIONS[k + 1] * far) * w + x + DIRECTIONS[k] * far])) {
+                    near++
+                    break
+                }
+            }
+            if (near >= 7) out += Beam(Line.GLOW, x + 0.5f, y.toFloat(), x + 0.5f, h.toFloat())
         }
     }
 
@@ -163,7 +197,7 @@ class Hazards {
     fun update(now: Float, beams: List<Beam>, playerY: Float, h: Int, enemies: List<Track>): List<Track> {
         for (b in beams) {
             // Only bosses charge lasers.
-            if (b.line == Line.ORB && enemies.none { it.halfW >= 18f && abs(it.x - b.x0) < it.halfW && abs(it.y - b.y0) < it.halfH + 25f }) continue
+            if ((b.line == Line.ORB || b.line == Line.GLOW) && enemies.none { it.halfW >= 18f && abs(it.x - b.x0) < it.halfW && abs(it.y - b.y0) < it.halfH + 25f }) continue
             val k = known.firstOrNull { same(it.beam, b) }
             if (k == null) {
                 known += Known(b, now)
@@ -172,7 +206,7 @@ class Hazards {
             // Our own shots fly up; lasers come down, or are below us already.
             if (b.line == Line.BLUE && (b.y1 > playerY + 15f || b.y1 - k.beam.y1 > 3f && b.y0 >= k.beam.y0 - 3f)) k.hostile = true
             // Measured from where it began: what drifts away is a falling pickup.
-            if (b.line != Line.ORB) k.beam = b
+            if (b.line != Line.ORB && b.line != Line.GLOW) k.beam = b
             k.seen = now
             k.times++
         }
@@ -193,7 +227,7 @@ class Hazards {
             } else {
                 // Until the missile or laser is due, the line may still be crossed.
                 val due = if (b.line == Line.WARNING) 1.4f else 0.8f
-                val heat = if (b.line == Line.GREEN || now - k.since >= due) 1f else EARLY
+                val heat = if (b.line == Line.GREEN || b.line == Line.CYAN || now - k.since >= due) 1f else EARLY
                 out += piece(b.x0, (b.y0 + h) / 2, 5f, (h - b.y0) / 2, heat)
             }
         }
@@ -201,18 +235,18 @@ class Hazards {
     }
 
     /** Whether this is a bit of such a line, which has the colour of a shot or of a pickup. */
-    fun owns(t: Track) = t.halfW <= 6f && abs(t.vx) < 40f && abs(t.vy) < 40f && known.any {
+    fun owns(t: Track) = t.halfW <= 6f && (t.reach != null || abs(t.vx) < 40f && abs(t.vy) < 40f) && known.any {
         abs(it.beam.x0 - t.x) < 5f && when (it.beam.line) {
-            Line.WARNING, Line.GREEN -> t.y + t.halfH >= it.beam.y0
-            Line.ORB -> sure(it) && abs(it.beam.y0 - t.y) < 8f
+            Line.WARNING, Line.GREEN, Line.CYAN -> t.y + t.halfH >= it.beam.y0
+            Line.ORB, Line.GLOW -> sure(it) && abs(it.beam.y0 - t.y) < 8f
             Line.BLUE -> false
         }
     }
 
     private fun sure(k: Known) = when (k.beam.line) {
-        Line.WARNING, Line.GREEN -> k.times >= 2
+        Line.WARNING, Line.GREEN, Line.CYAN -> k.times >= 2
         // Pickups and sparks are green too, but never stay in one place.
-        Line.ORB -> k.times >= 6 && k.seen - k.since >= 0.3f
+        Line.ORB, Line.GLOW -> k.times >= 6 && k.seen - k.since >= 0.3f
         Line.BLUE -> k.hostile
     }
 
@@ -231,8 +265,8 @@ class Hazards {
     /** How long a line counts after it was last seen: the missile comes after its warning has gone. */
     private fun hold(line: Line) = when (line) {
         Line.WARNING -> 1.0f
-        Line.ORB -> 0.6f
-        Line.GREEN -> 0.2f
+        Line.ORB, Line.GLOW -> 0.6f
+        Line.GREEN, Line.CYAN -> 0.2f
         Line.BLUE -> 0.2f
     }
 

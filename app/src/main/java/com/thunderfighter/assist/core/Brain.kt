@@ -27,6 +27,8 @@ data class Decision(
     val talk: Boolean = false,
     /** Warning lines and lasers being avoided. */
     val lines: Int = 0,
+    /** The fighter does not follow the finger, which has to be lifted and put down again. */
+    val stuck: Boolean = false,
 )
 
 /**
@@ -50,7 +52,7 @@ class Planner(private val options: Options) {
         val minX = w * 0.06f
         val maxX = w * 0.94f
         // Stay low: shots reach the top anyway, and distance is time to dodge.
-        val minY = h * 0.44f
+        val minY = h * 0.48f
         val maxY = h * 0.90f
         var goalX = px
         var goalY = py.coerceIn(h * 0.66f, h * 0.84f)
@@ -135,6 +137,8 @@ class Planner(private val options: Options) {
             var cost = pull * hypot(x - goalX, y - goalY) + 0.05f * hypot(x - px, y - py)
             for (e in above) if (abs(e.x - x) < e.halfW + side(e)) cost += 0.5f * max(0f, e.y + e.halfH + room(e) - y)
             if (x < w * CORNER_X && y > h * CORNER_Y) cost += 15f
+            // Flying up means meeting shots sooner, and being close to what fires them.
+            cost += CLIMB * max(0f, h * 0.63f - y)
             // Bosses fire walls of shots that push us against the edge, where there is no way out.
             if (boss) cost += 2f * max(0f, w * EDGE - min(x, w - x))
             // Changing our mind halfway is what leads into shots, so another way out has to be clearly better.
@@ -189,9 +193,14 @@ class Planner(private val options: Options) {
     private fun sure(b: Track, px: Float, py: Float) = b.kind != Kind.BULLET || b.age >= SURE ||
         max(abs(b.x - px) - b.halfW, abs(b.y - py) - b.halfH) < CLOSE
 
-    /** Enemies flash and fall into pieces, which looks like sudden speed; taken seriously, it sends us into real shots. */
+    /**
+     * Enemies flash and fall into pieces, which looks like sudden speed; taken seriously, it sends us into real shots.
+     * Running into one costs several times as much as a shot does.
+     */
     private fun steady(threats: List<Track>) = threats.filter { it.kind != Kind.ENEMY || it.age >= STEADY }.map { e ->
         if (e.kind != Kind.ENEMY) e else Track(e.kind, e.x, e.y, e.halfW, e.halfH).also {
+            // What is covered in shots is most likely made of them.
+            if (threats.count { s -> s.kind == Kind.BULLET && abs(s.x - e.x) < e.halfW + 4f && abs(s.y - e.y) < e.halfH + 4f } < 2) it.heat = RAM
             val top = if (e.halfW >= BIG) 80f else 200f
             it.vx = e.vx.coerceIn(-top, top)
             it.vy = e.vy.coerceIn(-top, top)
@@ -216,14 +225,17 @@ class Planner(private val options: Options) {
             val soon = 1f - t
             for (b in threats) {
                 val dx = max(0f, abs(b.x + b.vx * t - x) - b.halfW - (if (isMissile(b)) MISSILE else 0f))
-                val dy = max(0f, abs(b.y + b.vy * t - y) - b.halfH)
+                // Shots may be a little less far than they seem, so do not cut in right behind them.
+                val off = y - b.y - b.vy * t
+                val tail = if (b.kind == Kind.BULLET && off * b.vy < 0f) min(TAIL, abs(b.vy) * 0.04f) else 0f
+                val dy = max(0f, abs(off) - b.halfH - tail)
                 if (dx > REACH + extra || dy > REACH + extra) continue
                 val gap = hypot(dx, dy) - BODY - extra
                 // Grazing the wings is better than being hit in the middle, when there is no clean way out.
                 if (gap <= 0f) total += b.heat * 400f * soon * (0.2f + 0.8f * min(1f, -gap / BODY))
                 else if (gap < MARGIN) {
                     val k = 1f - gap / MARGIN
-                    total += b.heat * 25f * k * k * soon
+                    total += min(1f, b.heat) * 25f * k * k * soon
                 }
             }
             t += STEP
@@ -262,6 +274,9 @@ class Planner(private val options: Options) {
         const val EDGE = 0.33f
         const val HUGE = 30f
         const val MISSILE = 6f
+        const val RAM = 3f
+        const val CLIMB = 0.5f
+        const val TAIL = 10f
 
         /** Share of the top speed to count on; hoping for more would send us across the path of shots. */
         const val PACE = 0.7f
@@ -293,6 +308,9 @@ class Brain(private val eyes: Eyes, private val options: Options) {
     private var chain = 0
     private var trustedAt = 0f
 
+    /** Time, sighting and drag so far, for the last moments in which the fighter was seen. */
+    private val obeyed = ArrayDeque<FloatArray>()
+
     /** [travelX]/[travelY] is the total drag distance commanded so far, in frame pixels. */
     fun onFrame(
         pixels: IntArray, w: Int, h: Int, seconds: Double,
@@ -319,6 +337,11 @@ class Brain(private val eyes: Eyes, private val options: Options) {
         val sight = eyes.look(pixels, w, h, ignore, playerX, playerY)
         val trust = if (sight.x != null && sight.y != null) trust(now, sight.x, sight.y, shownX, shownY) else 0f
         val seen = trust > 0f
+        val stuck = sight.x != null && sight.y != null && isStuck(now, sight.x, sight.y, shownX, shownY)
+        if (stuck) {
+            playerX = sight.x!!
+            playerY = sight.y!!
+        }
         if (sight.x != null && sight.y != null && seen) {
             playerX += (sight.x - playerX) * trust
             playerY += (sight.y - playerY) * trust
@@ -342,6 +365,7 @@ class Brain(private val eyes: Eyes, private val options: Options) {
                 it.vx = t.vx
                 it.vy = t.vy
                 it.age = t.age
+                it.reach = t.reach
             }
         }
         val enemies = ahead.filter { it.kind == Kind.ENEMY }
@@ -367,8 +391,22 @@ class Brain(private val eyes: Eyes, private val options: Options) {
         val target = planner.plan(nowX, nowY, w, h, bullets + enemies + lines, enemies, items)
         return Decision(
             target[0] - nowX, target[1] - nowY, nowX, nowY, seen,
-            bullets.size, enemies.size, items.size, lines = hazards.size,
+            bullets.size, enemies.size, items.size, lines = hazards.size, stuck = stuck,
         )
+    }
+
+    /**
+     * Whether the finger went far while the fighter stayed where it was. The game ignores a touch that began while
+     * it did not take any, as when a boss enters, for as long as that finger stays down.
+     */
+    private fun isStuck(now: Float, x: Float, y: Float, shownX: Float, shownY: Float): Boolean {
+        obeyed.addLast(floatArrayOf(now, x, y, shownX, shownY))
+        while (now - obeyed.first()[0] > 0.7f) obeyed.removeFirst()
+        if (obeyed.size < 8 || now - obeyed.first()[0] < 0.3f) return false
+        if (obeyed.any { abs(it[1] - x) > 5f || abs(it[2] - y) > 5f }) return false
+        if (obeyed.none { hypot(it[3] - shownX, it[4] - shownY) > 24f }) return false
+        obeyed.clear()
+        return true
     }
 
     /**

@@ -277,7 +277,7 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
                 // Their bright middle looks like a pickup.
                 b.halfW <= ORB && orbs.any { hypot(it.x - b.x, it.y - b.y) < ORB + 8f } -> null
                 b.kind == Kind.ITEM && b !in gifts && inStream(b, raw, w, h) -> null
-                b.kind == Kind.BULLET -> if (isOwnRing(b, raw, w, h) || isPaint(b, raw, w, h) || isCaption(b, raw, w, h)) null else withRocket(b, pixels, w, h)
+                b.kind == Kind.BULLET -> if (isDust(b, raw, w, h) || isOwnRing(b, raw, w, h) || isPaint(b, raw, w, h) || isCaption(b, raw, w, h) || isPlate(b, raw, w, h)) null else withRocket(b, pixels, w, h)
                 else -> b
             }
         } + orbs
@@ -599,6 +599,53 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
         return salmon * 100 >= all * 18
     }
 
+    /**
+     * Lit windows of a city, rings and sparks: a few thin spots close to each other. Every shot is solid somewhere.
+     * Videos wash such small spots out, while the screen itself shows them in full colour.
+     */
+    internal fun isDust(b: Blob, pixels: IntArray, w: Int, h: Int): Boolean {
+        val x0 = max(1, (b.x - b.halfW).toInt())
+        val x1 = min(w - 2, (b.x + b.halfW).toInt())
+        val y0 = max(1, (b.y - b.halfH).toInt())
+        val y1 = min(h - 2, (b.y + b.halfH).toInt())
+        for (y in y0..y1) for (x in x0..x1) {
+            if (!isWarmShot(pixels[y * w + x])) continue
+            var n = 0
+            for (cy in y - 1..y + 1) for (cx in x - 1..x + 1) if (isWarmShot(pixels[cy * w + cx])) n++
+            if (n >= SOLID) return false
+        }
+        return true
+    }
+
+    /** Any colour of a hostile shot, from its red edge to its nearly white middle. */
+    private fun isWarmShot(c: Int): Boolean {
+        val r = (c shr 16) and 255
+        val g = (c shr 8) and 255
+        val b = c and 255
+        return classify(r, g, b) == Kind.BULLET || r >= 215 && r - b >= 25 && r >= g || r >= 245 && g >= 150 ||
+            r >= 130 && r - g >= 45 && b >= g + 10 && b <= r // Pink ones.
+    }
+
+    /** Parts of a big red ship: plain red all over, where every shot has a bright middle. */
+    internal fun isPlate(b: Blob, pixels: IntArray, w: Int, h: Int): Boolean {
+        if (b.y > h * 0.5f) return false
+        for (y in max(0, (b.y - b.halfH).toInt())..min(h - 1, (b.y + b.halfH).toInt()))
+            for (x in max(0, (b.x - b.halfW).toInt())..min(w - 1, (b.x + b.halfW).toInt())) {
+                val c = pixels[y * w + x]
+                if ((c shr 16) and 255 >= 235 && (c shr 8) and 255 >= 110) return false
+            }
+        var red = 0
+        var all = 0
+        for (y in max(0, b.y.toInt() - PLATE)..min(h - 1, b.y.toInt() + PLATE) step 2)
+            for (x in max(0, b.x.toInt() - PLATE)..min(w - 1, b.x.toInt() + PLATE) step 2) {
+                val c = pixels[y * w + x]
+                val r = (c shr 16) and 255
+                all++
+                if (r >= 90 && (c shr 8) and 255 <= r / 3 && c and 255 <= r / 3) red++
+            }
+        return red * 100 >= all * 33
+    }
+
     /** The edges of golden captions, such as the multiplier where an enemy blew up, and of the signs in pickups. */
     internal fun isCaption(b: Blob, pixels: IntArray, w: Int, h: Int): Boolean {
         if (b.part || b.halfW > 12f || b.halfH > 9f) return false
@@ -664,6 +711,8 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
         /** Largest half size of the red rings on our own missiles, and how far from them their flame can be. */
         private const val RING_SIZE = 7f
         private const val FLAME = 17
+        private const val PLATE = 14
+        private const val SOLID = 7
         private const val RING = 14
         private const val RING_MIN = 15
         private const val RING_AREA = 50

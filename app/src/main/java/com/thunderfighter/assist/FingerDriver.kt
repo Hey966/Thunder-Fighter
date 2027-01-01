@@ -40,6 +40,7 @@ class FingerDriver(
     private var worked = false
     private var tremble = 1f
     private var lastTap = 0L
+    private var lift = false
 
     /** The service can be connected while no drag ever takes effect; seen on a freshly started emulator. */
     val stuck get() = !worked && firstAim != 0L && SystemClock.uptimeMillis() - firstAim > 3000
@@ -62,6 +63,11 @@ class FingerDriver(
             active = true
             next()
         }
+    }
+
+    /** Lifts the finger and puts it down again, as the game sometimes ignores a touch for as long as it lasts. */
+    fun regrab() {
+        if (stroke != null) lift = true
     }
 
     /** Lifts the finger once the running stroke ends. */
@@ -88,6 +94,11 @@ class FingerDriver(
         val previous = stroke
         if (!active) {
             if (previous != null) send(previous.continueStroke(at(x, y), 0, 10, false), null, x, y)
+            return
+        }
+        if (lift && previous != null) {
+            lift = false
+            send(previous.continueStroke(at(x, y), 0, 10, false), null, x, y)
             return
         }
         if (previous == null) {

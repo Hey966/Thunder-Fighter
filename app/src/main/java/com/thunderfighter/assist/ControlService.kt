@@ -251,7 +251,10 @@ class ControlService : AccessibilityService() {
                     if (lost && away) return@post stop("已離開遊戲，自動停止")
                     finger.mayTouch = d.playerSeen
                     // Without a fighter this is probably a menu, so keep the finger off the screen.
-                    if (talk) finger.skip() else if (lost) finger.release() else finger.aim(d.dx, d.dy, d.playerX, d.playerY)
+                    if (talk) finger.skip() else if (lost) finger.release() else {
+                        finger.aim(d.dx, d.dy, d.playerX, d.playerY)
+                        if (d.stuck) finger.regrab()
+                    }
                     if (finger.stuck) stop("系統沒有執行拖曳，請到無障礙設定把「雷霆輔助器」關閉再開啟")
                 }
             }

@@ -132,6 +132,25 @@ class EyesTest {
     }
 
     /** The see-through panel of a dialogue: lighter next to its edges, with a face at one end and some text. */
+    @Test
+    fun litWindowsAreNoShots() {
+        for (y in 200..320 step 6) for (x in 30..110 step 5) box(x, y, 0, 1, 0xE07028)
+        assertEquals(0, look().blobs.count { it.kind == Kind.BULLET })
+        box(200, 260, 3, 3, 0xE04018)
+        box(200, 260, 1, 1, 0xFFF0B0)
+        assertEquals(1, look().blobs.count { it.kind == Kind.BULLET })
+    }
+
+    @Test
+    fun aRedHullIsNoSwarmOfShots() {
+        box(120, 110, 45, 30, 0x901010)
+        for (y in 84..136 step 13) for (x in 80..160 step 16) box(x, y, 5, 4, 0xC82020)
+        assertEquals(0, look().blobs.count { it.kind == Kind.BULLET })
+        box(60, 220, 3, 3, 0xE04018)
+        box(60, 220, 1, 1, 0xFFF0B0)
+        assertEquals(1, look().blobs.count { it.kind == Kind.BULLET })
+    }
+
     private fun dialogue(top: Int, halfW: Int = 117) {
         for (y in top..top + 52) {
             val c = if (y < top + 6) 0x144A83 else if (y < top + 44) 0x0D264C else 0x083A70

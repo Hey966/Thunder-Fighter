@@ -52,6 +52,20 @@ class BeamsTest {
     }
 
     @Test
+    fun seesCyanLasersAndTheirGlow() {
+        for (y in -7..7) for (x in -7..7) {
+            val d = hypot(x.toFloat(), y.toFloat())
+            if (d < 7.5f) frame[(190 + y) * w + 90 + x] = if (d < 3f) 0xFFFFFF else 0x60D0FF
+        }
+        assertEquals(listOf(Line.GLOW), lines().map { it.line })
+        line(90, 190, 90, h, 0x50B8F0, 0x80E0FF, 0x80E0FF, 0x80E0FF, 0x50B8F0)
+        assertTrue(lines().any { it.line == Line.CYAN && abs(it.x0 - 90f) < 4f })
+        // Our own goes up from us, and never reaches the bottom.
+        for (y in 430 until h) for (x in 80..100) frame[y * w + x] = 0x1E1A24
+        assertTrue(lines().none { it.line == Line.CYAN })
+    }
+
+    @Test
     fun seesBlueLasersButNotOurShots() {
         for (i in 0..3) line(100 + i * 12, 300 - i * 70, 104 + i * 12, 250 - i * 70 + 110, 0x4480F0, 0xA0DAFF, 0xB7EFFF, 0x4A94EA)
         assertEquals(0, lines().size)

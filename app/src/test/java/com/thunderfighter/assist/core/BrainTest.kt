@@ -3,7 +3,9 @@ package com.thunderfighter.assist.core
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.max
 import kotlin.math.min
 
 class BrainTest {
@@ -101,6 +103,57 @@ class BrainTest {
         assertEquals(120f, tracker.tracks[0].vy, 5f)
     }
 
+    /** All of a beam looks alike, so its pieces seemed to stand still while it came down. */
+    @Test
+    fun piecesOfABeamMoveWithItsTip() {
+        val tracker = Tracker()
+        val vision = Vision(ArenaSim.palette)
+        fun show(top: Int, low: Int) =
+            tracker.update(vision.detect(frame(intArrayOf(100, top, 108, low, ArenaSim.BULLET)), w, h).filter { it.kind == Kind.BULLET }, 1f / 30)
+        for (i in 0..14) show(40, 100 + i * 10)
+        assertTrue(tracker.tracks.size > 8)
+        for (t in tracker.tracks.filter { it.misses == 0 }) assertTrue("vy=${t.vy}", t.vy in 200f..400f)
+    }
+
+    @Test
+    fun noticesWhenTheFighterIgnoresTheFinger() {
+        fun count(follows: Boolean): Int {
+            val eyes = SetEyes(120f, 400f)
+            val brain = Brain(eyes, Options())
+            return (0..60).count { i ->
+                val travel = max(0, i - 20) * 2f
+                if (follows) eyes.x = 120f + travel
+                brain.onFrame(IntArray(w * h), w, h, i / 30.0, travel, 0f).stuck
+            }
+        }
+        assertEquals(0, count(true))
+        assertTrue(count(false) in 1..4)
+    }
+
+    /** Small enemies cross the screen in rows, and ramming one costs most of a life. */
+    @Test
+    fun getsOutOfTheWayOfSmallEnemies() {
+        for (from in 0..3) {
+            val planner = Planner(Options())
+            var x = 120f
+            var y = 400f
+            for (i in 0..90) {
+                val drones = (0..2).map { k ->
+                    Track(Kind.ENEMY, -20f - k * 45 + i * 5, 385f + from * 10, 11f, 9f).also {
+                        it.vx = 150f
+                        it.age = 20
+                    }
+                }
+                val to = planner.plan(x, y, w, h, drones, drones, emptyList())
+                val far = hypot(to[0] - x, to[1] - y)
+                val part = if (far < 10f) 1f else 10f / far
+                x += (to[0] - x) * part
+                y += (to[1] - y) * part
+                assertTrue("row $from at $i", drones.none { abs(it.x - x) < it.halfW + 8 && abs(it.y - y) < it.halfH + 8 })
+            }
+        }
+    }
+
     private fun frame(vararg rects: IntArray): IntArray {
         val px = IntArray(w * h) { ArenaSim.BACKGROUND }
         for ((l, t, r, b, c) in rects) for (y in t until b) for (x in l until r) px[y * w + x] = c
@@ -145,7 +198,8 @@ class BrainTest {
 
     @Test
     fun beatsStandingStill() {
-        val seeds = 1..6
+        // Kills vary by a tenth between sets of six arenas.
+        val seeds = 1..36
         val runs = (seeds.map { it to false } + seeds.map { it to true })
             .parallelStream().map { (seed, bot) -> bot to play(seed, bot) }.toList()
         val idle = runs.filter { !it.first }.map { it.second }
@@ -154,11 +208,11 @@ class BrainTest {
             "hits=${l.sumOf { it.hits }} rams=${l.sumOf { it.rams }} kills=${l.sumOf { it.kills }} items=${l.sumOf { it.collected }}/${l.sumOf { it.itemsSpawned }}"
         }
         println("idle ${report(idle)}")
-        println("bot  ${report(bot)} speed=${path.values.sum().toInt() / 360} turns=${turns.values.sum() / 360f}")
+        println("bot  ${report(bot)} speed=${path.values.sum().toInt() / 2160} turns=${turns.values.sum() / 2160f}")
         assertTrue("dodging", bot.sumOf { it.hits } * 4 < idle.sumOf { it.hits })
         // Holding still and keeping clear of shots matter more than the last few kills.
         assertTrue("aiming", bot.sumOf { it.kills } * 4 > idle.sumOf { it.kills } * 5)
-        assertTrue("shaking", turns.values.sum() / 360f < 2f)
+        assertTrue("shaking", turns.values.sum() / 2160f < 2f)
         assertTrue("collecting", bot.sumOf { it.collected } * 10 > bot.sumOf { it.itemsSpawned } * 6)
     }
 

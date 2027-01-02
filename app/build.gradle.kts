@@ -10,8 +10,14 @@ android {
         applicationId = "com.thunderfighter.assist"
         minSdk = 29
         targetSdk = 36
-        versionCode = 12
-        versionName = "0.12.0"
+        versionCode = 13
+        versionName = "0.13.0"
+    }
+    buildTypes {
+        debug {
+            // Android runs debuggable apps without compiling them ahead, too slow at first to dodge anything.
+            isDebuggable = false
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

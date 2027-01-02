@@ -17,7 +17,7 @@ data class Options(
     val latency: Float = 0.09f,
 )
 
-/** Where to move next, relative to where the fighter is expected to be right now. */
+/** Where to move next, relative to where the finger was when the picture was handed over. */
 data class Decision(
     val dx: Float, val dy: Float,
     val playerX: Float, val playerY: Float,
@@ -312,10 +312,17 @@ class Brain(private val eyes: Eyes, private val options: Options) {
     /** Time, sighting and drag so far, for the last moments in which the fighter was seen. */
     private val obeyed = ArrayDeque<FloatArray>()
 
-    /** [travelX]/[travelY] is the total drag distance commanded so far, in frame pixels. */
+    /** Where the finger was last sent, as a drag distance. */
+    private var sentX = Float.NaN
+    private var sentY = Float.NaN
+
+    /**
+     * [travelX]/[travelY] is the total drag distance commanded so far, in frame pixels. [think] is how many
+     * seconds pass until the decision is carried out, which is long on a phone that is hot or saves power.
+     */
     fun onFrame(
         pixels: IntArray, w: Int, h: Int, seconds: Double,
-        travelX: Float, travelY: Float, ignore: Box? = null,
+        travelX: Float, travelY: Float, ignore: Box? = null, think: Float = 0f,
     ): Decision {
         if (start.isNaN()) start = seconds
         val now = (seconds - start).toFloat()
@@ -359,7 +366,8 @@ class Brain(private val eyes: Eyes, private val options: Options) {
                 }
         } else if (t.kind == Kind.ENEMY && t.age >= 3 && t.vy < -120f) t.ours = true // Our own missile.
 
-        val lead = delay.seconds
+        // Meanwhile shots fly on, and the finger goes where it was sent before.
+        val lead = delay.seconds + think
         // Buttons and counters share colours with bullets and items, but never move.
         val ahead = tracker.tracks.filter { !it.ours && (it.kind == Kind.ENEMY || it.still < HUD_SECONDS) }.map { t ->
             Track(t.kind, t.x + t.vx * lead, t.y + t.vy * lead, t.halfW, t.halfH).also {
@@ -382,16 +390,22 @@ class Brain(private val eyes: Eyes, private val options: Options) {
         val bullets = ahead.filter {
             it.kind == Kind.BULLET && !hazards.owns(it) && !(it.age >= 1 && it.vy < -250f && abs(it.vx) < 80f)
         }
-        val nowX = playerX + travelX - shownX
-        val nowY = playerY + travelY - shownY
+        val restX = if (sentX.isNaN()) 0f else sentX - travelX
+        val restY = if (sentY.isNaN()) 0f else sentY - travelY
+        val k = min(1f, options.maxSpeed * think / max(0.01f, hypot(restX, restY)))
+        val nowX = playerX + travelX - shownX + restX * k
+        val nowY = playerY + travelY - shownY + restY * k
         talking = if (sight.talk) min(talking + 1, TALK * 2) else max(0, talking - 1)
         if (talking >= TALK) {
             // The portraits look like enemies, but there is nothing to do.
+            sentX = Float.NaN
             return Decision(0f, 0f, nowX, nowY, seen, 0, 0, 0, true)
         }
         val target = planner.plan(nowX, nowY, w, h, bullets + enemies + lines, enemies, items)
+        sentX = target[0] - nowX + restX * k + travelX
+        sentY = target[1] - nowY + restY * k + travelY
         return Decision(
-            target[0] - nowX, target[1] - nowY, nowX, nowY, seen,
+            sentX - travelX, sentY - travelY, nowX, nowY, seen,
             bullets.size, enemies.size, items.size, lines = hazards.size, stuck = stuck,
         )
     }

@@ -23,7 +23,8 @@ class BossTest {
 
     private class Result(val hits: Int, val turns: Int, val lined: Int)
 
-    private fun fly(fire: Fire, seed: Int, bot: Boolean): Result {
+    /** A picture every [every] ticks, each of which takes [think] ticks to look at. */
+    private fun fly(fire: Fire, seed: Int, bot: Boolean, every: Int = 2, think: Int = 0): Result {
         val random = Random(seed * 31 + fire.ordinal)
         var px = w / 2f
         var py = h * 0.78f
@@ -33,6 +34,9 @@ class BossTest {
         var ty = 0f
         var goalX = 0f
         var goalY = 0f
+        var due = -1
+        var dueX = 0f
+        var dueY = 0f
         val past = ArrayDeque<View>()
         var view = View(emptyList(), px, py)
         val brain = Brain(object : Eyes {
@@ -130,11 +134,19 @@ class BossTest {
             if (tick % 2 == 0) {
                 past.addLast(View(shots.map { Blob(Kind.BULLET, it.x, it.y, it.halfW, it.halfH, 40) } + Blob(Kind.ENEMY, bossX, bossY, 50f, 40f, 5000), px, py))
                 if (past.size > 3) {
-                    view = past.removeFirst()
-                    val d = brain.onFrame(none, w, h, t.toDouble(), tx, ty)
-                    goalX = tx + d.dx
-                    goalY = ty + d.dy
+                    val seen = past.removeFirst()
+                    if (tick % every == 0) {
+                        view = seen
+                        val d = brain.onFrame(none, w, h, t.toDouble(), tx, ty, think = think * dt)
+                        due = tick + think
+                        dueX = tx + d.dx
+                        dueY = ty + d.dy
+                    }
                 }
+            }
+            if (tick == due) {
+                goalX = dueX
+                goalY = dueY
             }
             val dx = goalX - tx
             val dy = goalY - ty
@@ -170,5 +182,18 @@ class BossTest {
         }
         println("boss total hits=$bot idle=$idle")
         assertTrue("dodging $bot of $idle", bot * 8 < idle)
+    }
+
+    /** A hot phone, or one that saves power, can take several times as long to look at a picture. */
+    @Test
+    fun survivesBossesOnASlowPhone() {
+        for ((every, think) in listOf(4 to 2, 6 to 5, 10 to 9)) {
+            val all = Fire.entries.flatMap { f -> (1..10).map { f to it } }.parallelStream()
+                .map { it.first to fly(it.first, it.second, true, every, think) }.toList()
+            println("slow $every $think hits=${all.sumOf { it.second.hits }} " + Fire.entries.joinToString(" ") { f -> "$f=${all.filter { it.first == f }.sumOf { it.second.hits }}" } +
+                " turns=%.2f".format(all.sumOf { it.second.turns } / 2400f))
+            // Still about 1480 when standing still; below ten pictures per second nothing helps.
+            if (every < 10) assertTrue("dodging at $every", all.sumOf { it.second.hits } < (if (every == 4) 90 else 300))
+        }
     }
 }

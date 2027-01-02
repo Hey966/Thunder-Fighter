@@ -17,6 +17,7 @@ import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
 import android.util.Log
+import com.thunderfighter.assist.core.Helpers
 
 /** Mirrors the screen. The pictures are never sent; only [Recorder] stores them. */
 class CaptureService : Service() {
@@ -61,6 +62,8 @@ class CaptureService : Service() {
         val pixels = IntArray(w * h)
         val worker = Handler(thread.looper)
         worker.post {
+            Helpers.onStart = Boost::enter
+            Boost.enter()
             val m = Mirror(size.widthPixels, size.heightPixels, w, h, worker) { frame(pixels, w, h) }
             mirror = m
             main.post {
@@ -82,7 +85,7 @@ class CaptureService : Service() {
             Engine.snapshot = Frame(pixels.clone(), w, h)
         }
         val listener = Engine.onFrame
-        if (listener == null) m.detach() else listener(pixels, w, h, m)
+        listener?.invoke(pixels, w, h, m)
     }
 
     override fun onDestroy() {
@@ -94,6 +97,7 @@ class CaptureService : Service() {
         Handler(thread.looper).post {
             mirror?.release()
             mirror = null
+            Boost.leave()
         }
         thread.quitSafely()
         super.onDestroy()

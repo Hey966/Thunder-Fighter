@@ -8,8 +8,11 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PerformanceHintManager
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
@@ -38,6 +41,9 @@ class ControlService : AccessibilityService() {
     private var startedIn: String? = null
     private var recorder: Recorder? = null
     @Volatile private var away = false
+
+    /** Seconds from receiving a picture to acting on it. */
+    @Volatile private var think = 0.02f
     private val calm = Runnable { if (driver == null) status.text = "待命" }
     @Volatile private var panelBox: Box? = null
 
@@ -209,6 +215,11 @@ class ControlService : AccessibilityService() {
         }, 500)
     }
 
+    private fun slowHint(): String {
+        val saving = getSystemService(PowerManager::class.java).isPowerSaveMode
+        return if (saving) "手機太慢\n請關省電" else "手機太慢\n請先降溫"
+    }
+
     private fun start() {
         if (!Engine.capturing) return askCapture()
         val settings = Settings(this)
@@ -235,11 +246,23 @@ class ControlService : AccessibilityService() {
         var frames = 0
         var work = 0L
         var talking = false
+        val hints = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) getSystemService(PerformanceHintManager::class.java) else null
+        think = 0.02f
+        // Milliseconds from one picture to the next.
+        var pace = 33f
+        var before = 0L
+        var slow = false
         Engine.onFrame = { pixels, w, h, mirror ->
             val now = SystemClock.elapsedRealtime()
             val began = System.nanoTime()
-            val d = brain.onFrame(pixels, w, h, now / 1000.0, finger.travelX, finger.travelY, panelBox)
-            work += System.nanoTime() - began
+            val fromX = finger.travelX
+            val fromY = finger.travelY
+            val d = brain.onFrame(pixels, w, h, now / 1000.0, fromX, fromY, panelBox, think)
+            val cost = System.nanoTime() - began
+            work += cost
+            Boost.worked(cost, hints)
+            if (before != 0L) pace += ((now - before).coerceAtMost(500L) - pace) * 0.05f
+            before = now
             frames++
             if (d.playerSeen) lastSeen = now
             val lost = now - lastSeen > 1000
@@ -252,7 +275,8 @@ class ControlService : AccessibilityService() {
                     finger.mayTouch = d.playerSeen
                     // Without a fighter this is probably a menu, so keep the finger off the screen.
                     if (talk) finger.skip() else if (lost) finger.release() else {
-                        finger.aim(d.dx, d.dy, d.playerX, d.playerY)
+                        finger.aim(fromX + d.dx, fromY + d.dy, d.playerX, d.playerY)
+                        think += ((SystemClock.elapsedRealtime() - now) / 1000f - think).coerceIn(-0.2f, 0.2f) * 0.1f
                         if (d.stuck) finger.regrab()
                     }
                     if (finger.stuck) stop("系統沒有執行拖曳，請到無障礙設定把「雷霆輔助器」關閉再開啟")
@@ -260,9 +284,10 @@ class ControlService : AccessibilityService() {
             }
             // After the decision, so that recording never delays a move.
             video?.add(
-                mirror,
-                "%.2fs %s 機%.0f,%.0f 移%.0f,%.0f".format(
+                mirror, pace > SLOW_MS,
+                "%.2fs %s 機%.0f,%.0f 移%.0f,%.0f 算%.0f 隔%.0f 應%.0f".format(
                     (now - zero) / 1000f, if (talk) "話" else if (d.playerSeen) "見" else if (lost) "丟" else "漏", d.playerX, d.playerY, d.dx, d.dy,
+                    cost / 1e6, pace, think * 1000,
                 ),
                 "彈%d 線%d 敵%d 道%d 手%.0f,%.0f 斷%d 延%.2f 週%.0f".format(
                     d.bullets, d.lines, d.enemies, d.items, finger.travelX, finger.travelY, finger.interruptions,
@@ -271,16 +296,18 @@ class ControlService : AccessibilityService() {
             )
             if (now - lastStatus > 1000) {
                 val rate = frames * 1000 / (now - lastStatus).coerceAtLeast(1)
-                val cost = work / 1e6 / frames
+                val average = work / 1e6 / frames
+                // Shots cannot be dodged with so few pictures; better that the player knows.
+                slow = pace > SLOW_MS && now - zero > 5000
                 if (lastStatus != 0L) Log.i(
-                    "Assist", "fps=$rate ms=%.1f b=${d.bullets} e=${d.enemies} i=${d.items} lost=$lost delay=%.2f cycle=%.0f".format(cost, brain.delaySeconds, finger.cycle),
+                    "Assist", "fps=$rate ms=%.1f b=${d.bullets} e=${d.enemies} i=${d.items} lost=$lost delay=%.2f cycle=%.0f think=%.3f".format(average, brain.delaySeconds, finger.cycle, think),
                 )
                 lastStatus = now
                 frames = 0
                 work = 0
                 main.post {
                     if (driver === finger) status.text =
-                        if (talk) "跳過對話" else if (lost) "找不到戰機" else "彈${d.bullets} 敵${d.enemies} 道${d.items}"
+                        if (talk) "跳過對話" else if (lost) "找不到戰機" else if (slow) slowHint() else "彈${d.bullets} 敵${d.enemies} 道${d.items}"
                 }
             }
         }
@@ -300,5 +327,10 @@ class ControlService : AccessibilityService() {
             if (driver == null) say(if (reason == null) result else "$reason。$result")
         }
         recorder = null
+    }
+
+    private companion object {
+        /** With longer pauses between pictures than this, shots get too close before they are seen. */
+        const val SLOW_MS = 70f
     }
 }

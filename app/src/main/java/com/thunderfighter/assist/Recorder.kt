@@ -28,7 +28,7 @@ import java.util.Locale
  * so [Mirror] provides the picture.
  */
 class Recorder(private val context: Context, width: Int, height: Int) {
-    private val thread = HandlerThread("record", android.os.Process.THREAD_PRIORITY_BACKGROUND).apply { start() }
+    private val thread = HandlerThread("record").apply { start() }
     private val handler = Handler(thread.looper)
 
     // Full size if the phone can encode it, otherwise smaller in the same proportions.
@@ -42,26 +42,29 @@ class Recorder(private val context: Context, width: Int, height: Int) {
         color = Color.WHITE
         textSize = videoWidth / 28f
     }
-    private val lock = Any()
+    private var film: Film? = null
+
+    /** Whether the next picture is wanted. */
+    @Volatile private var ready = false
     private var recorder: MediaRecorder? = null
     private var surface: Surface? = null
     private var file: ParcelFileDescriptor? = null
     private var uri: Uri? = null
     private var startedAt = 0L
     private var next = 0L
+    @Volatile private var copying = 0L
     private var frames = 0
     private var spent = 0L
     private var saved = false
 
     init {
         handler.post {
-            synchronized(lock) {
-                try {
-                    open()
-                } catch (e: Exception) {
-                    Log.e("Assist", "recording failed", e)
-                    close()
-                }
+            try {
+                open()
+                ready = true
+            } catch (e: Exception) {
+                Log.e("Assist", "recording failed", e)
+                close()
             }
         }
     }
@@ -74,37 +77,49 @@ class Recorder(private val context: Context, width: Int, height: Int) {
             it.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).videoCapabilities?.isSizeSupported(w, h) == true
     }
 
-    /** Adds what [mirror] shows right now. Called on the capture thread, after the assistant has decided. */
-    fun add(mirror: Mirror, first: String, second: String) = synchronized(lock) {
-        val target = surface
+    /**
+     * Adds what [mirror] shows right now. Called on the capture thread, after the assistant has decided; all but
+     * the copying is done on a thread of its own. Skips pictures rather than make anyone wait, and most of them
+     * while the phone is [slow], as dodging comes first.
+     */
+    fun add(mirror: Mirror, slow: Boolean, first: String, second: String) {
         val now = SystemClock.uptimeMillis()
-        if (target == null || now < next) return@synchronized
+        if (!ready || now < next) return
+        ready = false
+        next = now + if (slow) 150L else 30L
+        val shot = mirror.copy(videoWidth, pictureHeight)
+        copying += SystemClock.uptimeMillis() - now
+        handler.post {
+            try {
+                draw(mirror, shot, first, second)
+            } catch (e: RuntimeException) {
+                Log.e("Assist", "recording failed", e)
+                close()
+            }
+        }
+    }
+
+    private fun draw(mirror: Mirror, shot: Shot, first: String, second: String) {
+        val target = surface ?: return
+        val now = SystemClock.uptimeMillis()
         if (now - startedAt > LIMIT_MS) {
-            mirror.detach()
             close()
-            return@synchronized
+            return
         }
         canvas.drawColor(Color.BLACK)
         canvas.drawText(first, 12f, paint.textSize * 1.15f, paint)
         canvas.drawText(second, 12f, paint.textSize * 2.4f, paint)
-        try {
-            mirror.drawTo(target, videoWidth, videoHeight, pictureHeight, caption)
-            frames++
-            // A busy encoder makes this wait. Record fewer pictures then, rather than slow down the dodging.
-            val cost = SystemClock.uptimeMillis() - now
-            spent += cost
-            next = now + maxOf(30L, cost * 6)
-        } catch (e: RuntimeException) {
-            Log.e("Assist", "recording failed", e)
-            mirror.detach()
-            close()
-        }
+        val f = film ?: Film(mirror, target, videoWidth, videoHeight, pictureHeight).also { film = it }
+        f.add(shot, caption)
+        frames++
+        spent += SystemClock.uptimeMillis() - now
+        ready = true
     }
 
     /** Finishes the file; [done] is told on the main thread whether it was saved. */
     fun finish(done: (Boolean) -> Unit) {
         handler.post {
-            val saved = synchronized(lock) { close() }
+            val saved = close()
             Handler(Looper.getMainLooper()).post { done(saved) }
             thread.quitSafely()
         }
@@ -144,6 +159,9 @@ class Recorder(private val context: Context, width: Int, height: Int) {
         val target = uri ?: return saved
         uri = null
         surface = null
+        ready = false
+        film?.close()
+        film = null
         saved = try {
             recorder?.stop()
             frames > 0
@@ -158,7 +176,7 @@ class Recorder(private val context: Context, width: Int, height: Int) {
         if (saved) context.contentResolver.update(
             target, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null,
         ) else context.contentResolver.delete(target, null, null)
-        Log.i("Assist", "recording saved=$saved frames=$frames ${videoWidth}x$videoHeight cost=${spent / maxOf(1, frames)}ms")
+        Log.i("Assist", "recording saved=$saved frames=$frames ${videoWidth}x$videoHeight cost=${spent / maxOf(1, frames)}ms copying=${copying / maxOf(1, frames)}ms")
         return saved
     }
 

@@ -52,10 +52,13 @@ class FingerDriver(
     /** Whether a new touch may begin. Off when the fighter is out of sight, as it might press a menu button. */
     var mayTouch = true
 
-    /** Move the fighter by ([dx], [dy]) from where it is expected to be now, ([px], [py]). */
-    fun aim(dx: Float, dy: Float, px: Float, py: Float) {
-        goalX = travelX + dx
-        goalY = travelY + dy
+    /**
+     * Drag until the travel is ([toX], [toY]), with the fighter expected at ([px], [py]). Not by a distance from
+     * here: the finger went on while that was being worked out, and would go too far by as much.
+     */
+    fun aim(toX: Float, toY: Float, px: Float, py: Float) {
+        goalX = toX
+        goalY = toY
         playerX = px
         playerY = py
         if (firstAim == 0L) firstAim = SystemClock.uptimeMillis()

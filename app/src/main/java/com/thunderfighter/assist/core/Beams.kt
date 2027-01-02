@@ -19,6 +19,7 @@ class Beam(val line: Line, val x0: Float, val y0: Float, val x1: Float, val y1: 
 class BeamFinder {
     private var start = IntArray(0)
     private var count = IntArray(0)
+    private var columns = IntArray(0)
 
     fun find(pixels: IntArray, w: Int, h: Int): List<Beam> {
         val out = ArrayList<Beam>()
@@ -36,13 +37,11 @@ class BeamFinder {
         // Our own wide beam is cyan too, but never below us.
         val cyanLow = h * 82 / 100
         val end = h * 94 / 100
-        var x = 4
-        while (x < w - 4) {
-            var red = 0
-            var green = 0
-            var cyan = 0
-            var low = 0
-            for (y in redTop until end step 2) {
+        if (columns.size != w * 4) columns = IntArray(w * 4)
+        columns.fill(0)
+        // Row by row, in the order in which the picture lies in memory.
+        for (y in redTop until end step 2) {
+            for (x in 4 until w - 4) {
                 val i = y * w + x
                 val c = pixels[i]
                 val r = (c shr 16) and 255
@@ -50,13 +49,20 @@ class BeamFinder {
                 val b = c and 255
                 if (r >= 110 && r - g >= 60 && r - b >= 60 &&
                     r - ((pixels[i - 3] shr 16) and 255) >= 40 && r - ((pixels[i + 3] shr 16) and 255) >= 40
-                ) red++
-                if (y >= greenTop && g >= 190 && g - r >= 60 && g - b >= 90) green++
-                if (y >= greenTop && isCyan(c)) {
-                    cyan++
-                    if (y >= cyanLow) low++
+                ) columns[x * 4]++
+                if (y < greenTop) continue
+                if (g >= 190 && g - r >= 60 && g - b >= 90) columns[x * 4 + 1]++
+                if (isCyan(c)) {
+                    columns[x * 4 + 2]++
+                    if (y >= cyanLow) columns[x * 4 + 3]++
                 }
             }
+        }
+        for (x in 4 until w - 4) {
+            val red = columns[x * 4]
+            val green = columns[x * 4 + 1]
+            val cyan = columns[x * 4 + 2]
+            val low = columns[x * 4 + 3]
             val line = when {
                 red * 2 >= (end - redTop) * 60 / 100 -> Line.WARNING
                 green * 2 >= (end - greenTop) * 60 / 100 -> Line.GREEN
@@ -66,7 +72,6 @@ class BeamFinder {
             if (line != null && out.none { it.line == line && x - it.x0 < 8f }) {
                 out += Beam(line, x + 0.5f, if (line == Line.WARNING) 0f else h * 0.3f, x + 0.5f, h.toFloat())
             }
-            x++
         }
     }
 

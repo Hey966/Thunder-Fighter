@@ -97,13 +97,19 @@ class Formation(private val leftX: Int, private val rightX: Int, private val fla
     private var flame = IntArray(0)
     private var stride = 0
 
+    /** The rows that were counted. */
+    private var top = 0
+    private var bottom = 0
+
     /** Quality of the last match; 100 is perfect. */
     var score = 0f
         private set
 
     /** Searches within [reach] of ([px], [py]), or everywhere, but then only for a clear match, without it. */
     fun find(pixels: IntArray, w: Int, h: Int, px: Float, py: Float, reach: Float?): Pair<Int, Int>? {
-        sum(pixels, w, h)
+        // Nothing further away than that is looked at below.
+        if (reach == null) sum(pixels, w, 0, h, h)
+        else sum(pixels, w, (py - reach).toInt() - LAG_Y - 20, (py + reach).toInt() + LAG_Y + 20, h)
         // The pair of wingmen first. In fast moves they trail behind, so the hull may be off their middle.
         var best = 0f
         var mx = 0
@@ -169,13 +175,17 @@ class Formation(private val leftX: Int, private val rightX: Int, private val fla
         return max(0f, fire - 0.9f * above)
     }
 
-    private fun sum(pixels: IntArray, w: Int, h: Int) {
+    private fun sum(pixels: IntArray, w: Int, from: Int, to: Int, h: Int) {
+        top = from.coerceIn(0, h)
+        bottom = to.coerceIn(top, h)
         stride = w + 1
         if (hull.size != stride * (h + 1)) {
             hull = IntArray(stride * (h + 1))
             flame = IntArray(stride * (h + 1))
         }
-        for (y in 0 until h) {
+        hull.fill(0, top * stride, (top + 1) * stride)
+        flame.fill(0, top * stride, (top + 1) * stride)
+        for (y in top until bottom) {
             var a = 0
             var b = 0
             for (x in 0 until w) {
@@ -192,8 +202,8 @@ class Formation(private val leftX: Int, private val rightX: Int, private val fla
     private fun count(sums: IntArray, w: Int, h: Int, x0: Int, y0: Int, x1: Int, y1: Int): Float {
         val l = x0.coerceIn(0, w)
         val r = (x1 + 1).coerceIn(0, w)
-        val t = y0.coerceIn(0, h) * stride
-        val b = (y1 + 1).coerceIn(0, h) * stride
+        val t = y0.coerceIn(top, bottom) * stride
+        val b = (y1 + 1).coerceIn(top, bottom) * stride
         return (sums[b + r] - sums[b + l] - sums[t + r] + sums[t + l]).toFloat()
     }
 
@@ -251,23 +261,35 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
 
     override fun look(pixels: IntArray, w: Int, h: Int, ignore: Box?, px: Float, py: Float): Sight {
         val raw = pixels
-        val talk = hasDialogue(raw, w, h)
-        val beams = lines.find(raw, w, h)
-        return look(withoutSunset(raw, w, h), raw, w, h, ignore, px, py, talk, beams)
+        // Every millisecond counts on a phone that is busy with the game, so its processors share the work.
+        val beams = Helpers.run { hasDialogue(raw, w, h) to lines.find(raw, w, h) }
+        val marks = Helpers.run { Marks(orbs(raw, w, h), gifts(raw, w, h), redShip(raw, w, h)) }
+        val at: Pair<Int, Int>?
+        val found: List<Blob>
+        val pixels: IntArray
+        try {
+            pixels = withoutSunset(raw, w, h)
+            at = fighter(pixels, raw, w, h, px, py, if (missed < LOST) 26f + 5f * missed else null)
+            found = vision.detect(withoutClouds(pixels, w, h, pixels !== raw), w, h, ignore)
+        } finally {
+            // They read the same picture, which is overwritten once this returns.
+            beams.join()
+            marks.join()
+        }
+        return look(pixels, raw, w, h, px, py, at, found, marks.get(), beams.get().first, beams.get().second)
     }
 
     private fun look(
-        pixels: IntArray, raw: IntArray, w: Int, h: Int, ignore: Box?, px: Float, py: Float, talk: Boolean, beams: List<Beam>,
+        pixels: IntArray, raw: IntArray, w: Int, h: Int, px: Float, py: Float, at: Pair<Int, Int>?,
+        found: List<Blob>, marks: Marks, talk: Boolean, beams: List<Beam>,
     ): Sight {
-        val at = fighter(pixels, raw, w, h, px, py, if (missed < LOST) 26f + 5f * missed else null)
         // Found somewhere else, keep looking everywhere until that place is trusted.
         missed = if (at == null) missed + 1 else if (hypot(at.first - px, at.second - py) < 30f) 0 else max(missed, LOST)
-        val found = vision.detect(withoutClouds(pixels, w, h, pixels !== raw), w, h, ignore)
-        val orbs = orbs(raw, w, h)
-        val gifts = gifts(raw, w, h).filter { g ->
+        val orbs = marks.orbs
+        val gifts = marks.gifts.filter { g ->
             orbs.none { hypot(it.x - g.x, it.y - g.y) < 30f } && !inBeam(raw, w, h, g.x.toInt(), g.y.toInt())
         }
-        val ship = redShip(raw, w, h)
+        val ship = marks.ship
         val sorted = (joined(found.mapNotNull { sort(it, w, h) }, h)
             .filter { ship == null || it.kind != Kind.ENEMY || abs(it.x - ship.x) > ship.halfW || abs(it.y - ship.y) > ship.halfH } + listOfNotNull(ship))
             .filter { b -> b.kind == Kind.ENEMY && b.halfW > 14f || gifts.none { hypot(it.x - b.x, it.y - b.y) < 12f } } + gifts
@@ -292,6 +314,8 @@ class GameEyes(samples: List<Sample>, tolerance: Int, private val formation: For
         val own = found.filter { it.kind == Kind.PLAYER }.maxByOrNull { it.area - hypot(it.x - px, it.y - py) }
         return Sight(blobs, own?.x, own?.y, talk, beams)
     }
+
+    private class Marks(val orbs: List<Blob>, val gifts: List<Blob>, val ship: Blob?)
 
     /** Both kinds of fighter are tried all the time, as a look that fits one sometimes also fits the other. */
     private fun fighter(pixels: IntArray, raw: IntArray, w: Int, h: Int, px: Float, py: Float, reach: Float?): Pair<Int, Int>? {
